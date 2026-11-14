@@ -106,6 +106,24 @@ test('check never proposes an older or equal version, and records the check time
   assert.notEqual(state.lastCheck, null)
 })
 
+test('check records its verdict without dropping a staged record', () => {
+  const { root } = fixture()
+  const statePath = join(root, 'state', 'upgrade-state.json')
+  writeStateFile(statePath, {
+    schema: 1,
+    deployed: { tag: 'dsh-v0.2.1-rc.2', slot: 'a', at: '2026-10-19T00:00:00.000Z' },
+    staged: { tag: 'dsh-v0.2.1-rc.3', slot: 'b', at: '2026-10-20T00:00:00.000Z' },
+    lastCheck: null,
+    lastError: null,
+    history: [],
+  })
+  const result = run(['check', '--no-fetch', '--json'], root)
+  assert.equal(result.status, 0, result.stderr)
+  const after = JSON.parse(readFileSync(statePath, 'utf8')) as { staged: { tag: string } | null, lastCheck: string | null }
+  assert.equal(after.staged?.tag, 'dsh-v0.2.1-rc.3')
+  assert.notEqual(after.lastCheck, null)
+})
+
 /** Write a state file the tool can read. */
 function writeStateFile(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true })

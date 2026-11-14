@@ -8,7 +8,9 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } fro
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { defaultConfig, loadConfig, parseConfig, saveConfig } from '../src/engine/config.ts'
-import { emptyState, readState, statePathOf, withDeployed, writeState } from '../src/engine/state.ts'
+import { emptyState, readState, statePathOf, updateState, withDeployed, writeState } from '../src/engine/state.ts'
+import { spawn } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 
 /** Throwaway directory for one test. */
 function scratch(): string {
@@ -104,4 +106,54 @@ test('a corrupt state file fails loudly instead of being ignored', () => {
   assert.throws(() => readState(path), /slot must be "a" or "b"/)
   assert.ok(existsSync(path))
   assert.match(readFileSync(path, 'utf8'), /"slot":"c"/)
+})
+
+/** The tool checkout, for tests that spawn a helper against its sources. */
+const repoRoot = join(import.meta.dirname, '..')
+
+test('a transition derives from the file, so an old snapshot cannot revert it', () => {
+  const dir = scratch()
+  const path = join(dir, 'state.json')
+  writeState(path, emptyState())
+  // What `check` used to hold across `git fetch`: a snapshot from before a commit.
+  const stale = readState(path)
+  assert.equal(stale.staged, null)
+  // Another transition commits while that command is busy.
+  updateState(path, current => ({
+    ...current,
+    staged: { tag: 'dsh-v0.2.1-rc.2', slot: 'a', at: '2026-10-21T00:00:00.000Z' },
+  }))
+  // The slow command commits through a mutator, which sees the staged record.
+  updateState(path, current => ({ ...current, lastCheck: '2026-10-21T00:01:00.000Z' }))
+  const after = readState(path)
+  assert.equal(after.staged?.tag, 'dsh-v0.2.1-rc.2')
+  assert.equal(after.lastCheck, '2026-10-21T00:01:00.000Z')
+})
+
+test('a transition waits for a competing writer instead of overwriting it', async () => {
+  const dir = scratch()
+  const path = join(dir, 'state.json')
+  writeState(path, emptyState())
+  const script = join(dir, 'hold.mjs')
+  const stateUrl = pathToFileURL(join(repoRoot, 'src', 'engine', 'state.ts')).href
+  writeFileSync(script, [
+    `import { updateState } from ${JSON.stringify(stateUrl)}`,
+    'const path = process.argv[2]',
+    'updateState(path, current => {',
+    '  const until = Date.now() + 150',
+    '  while (Date.now() < until) { /* hold the lock like a slow transition */ }',
+    "  return { ...current, lastError: 'holder' }",
+    '})',
+  ].join('\n'), 'utf8')
+  const child = spawn(process.execPath, [script, path], { stdio: 'ignore' })
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.on('error', reject)
+    child.on('exit', code => resolve(code))
+  })
+  await new Promise(resolve => { setTimeout(resolve, 60) })
+  updateState(path, current => ({ ...current, lastCheck: '2026-10-21T00:02:00.000Z' }))
+  assert.equal(await exited, 0)
+  const after = readState(path)
+  assert.equal(after.lastError, 'holder', 'the competing write is not lost')
+  assert.equal(after.lastCheck, '2026-10-21T00:02:00.000Z')
 })

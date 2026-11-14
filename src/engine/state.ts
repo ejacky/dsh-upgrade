@@ -5,11 +5,18 @@
  * machine's layout is re-rooted. Writes are atomic: a crash mid-upgrade must never leave a
  * half-written state that the next run believes.
  *
+ * Atomicity is not serialization. A command that keeps a snapshot across a slow step (`git
+ * fetch`, stopping a server) must not write that snapshot back, or it silently reverts a
+ * transition another run committed meanwhile. Every command therefore commits through
+ * {@link updateState}, which reads under a short-lived lock and hands the *current* state to a
+ * mutator.
+ *
  * @module dsh-upgrade/engine/state
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Config } from './config.ts'
+import { acquireLock } from './lock.ts'
 
 /** One slot's version record. */
 export interface SlotRecord {
@@ -99,6 +106,10 @@ export function readState(path: string): State {
 
 /**
  * Write the state file atomically.
+ *
+ * This is the storage primitive, not the transition API: it persists the object it is given,
+ * so a caller holding an old snapshot overwrites whatever happened since. Commands use
+ * {@link updateState}.
  * @param path - absolute path to the JSON file.
  * @param state - the state to persist.
  */
@@ -122,5 +133,58 @@ export function withDeployed(state: State, record: SlotRecord): State {
     staged: null,
     lastError: null,
     history: [record, ...state.history].slice(0, HISTORY_LIMIT),
+  }
+}
+
+/**
+ * How many times one transition retries the lock before it gives up.
+ *
+ * The critical section is a read and an atomic rename, so contention lasts milliseconds; the
+ * budget only has to outlast a slow filesystem, never a slow command.
+ */
+const STATE_LOCK_ATTEMPTS = 200
+
+/** Delay between attempts to take the transition lock. */
+const STATE_LOCK_WAIT_MS = 5
+
+/**
+ * Block, without burning the CPU, between two attempts at the transition lock.
+ *
+ * `Atomics.wait` is allowed on Node's main thread (unlike a browser's), which keeps this API
+ * synchronous: `check` reports its verdict without becoming async.
+ * @param milliseconds - how long to wait.
+ */
+function sleepSync(milliseconds: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds)
+}
+
+/**
+ * Commit one transition to the state file, serialized against every other writer.
+ *
+ * The mutator receives the state as it exists *now*, not a snapshot a command read before its
+ * slow step, so a concurrent transition cannot be reverted. Writers hold `state/state.lock`
+ * only for the read and the rename; that lock is separate from `layout.lock`, which a stage
+ * may hold for half an hour.
+ * @param path - absolute path to the state file.
+ * @param mutator - compute the next state from the current one; it runs under the lock and
+ *   must not perform I/O of its own.
+ * @returns the state that was written.
+ * @throws when a competing transition holds the lock for the whole retry budget, or when the
+ *   file cannot be read or written.
+ */
+export function updateState(path: string, mutator: (current: State) => State): State {
+  const lockPath = join(dirname(path), 'state.lock')
+  let lock = acquireLock(lockPath)
+  for (let attempt = 0; lock === undefined && attempt < STATE_LOCK_ATTEMPTS; attempt += 1) {
+    sleepSync(STATE_LOCK_WAIT_MS)
+    lock = acquireLock(lockPath)
+  }
+  if (lock === undefined) throw new Error(`${lockPath}: a state write is still in progress; run the command again`)
+  try {
+    const next = mutator(readState(path))
+    writeState(path, next)
+    return next
+  } finally {
+    lock.release()
   }
 }

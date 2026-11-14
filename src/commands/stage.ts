@@ -19,7 +19,7 @@ import { build, install } from '../engine/pnpm.ts'
 import { compareVersions, globMatches, newestTag, parseTag } from '../engine/semver.ts'
 import { smoke } from '../engine/smoke.ts'
 import { activeSlot, slotExists, slotPath, spareSlot, type SlotName } from '../engine/slots.ts'
-import { readState, statePathOf, writeState, type SlotRecord } from '../engine/state.ts'
+import { readState, statePathOf, updateState, type SlotRecord } from '../engine/state.ts'
 import { ensureCheckout, isPrepared } from '../engine/worktree.ts'
 import type { RunOptions } from '../cli.ts'
 
@@ -131,7 +131,7 @@ function readBuildRequest(config: Config): BuildRequest | undefined {
  */
 async function resumeBuild(config: Config, statePath: string, options: RunOptions): Promise<number> {
   const fail = (code: number, message: string): number => {
-    writeState(statePath, { ...readState(statePath), lastError: message })
+    updateState(statePath, current => ({ ...current, lastError: message }))
     if (options.json) process.stdout.write(`${JSON.stringify({ ok: false, error: message, nextAction: code === 3 ? 'human' : 'retry' })}\n`)
     else process.stderr.write(`dsh-upgrade stage: ${message}\n`)
     return code
@@ -170,7 +170,7 @@ async function resumeBuild(config: Config, statePath: string, options: RunOption
     at: new Date().toISOString(),
     ...clientRecordOf(directory),
   }
-  writeState(statePath, { ...readState(statePath), staged: record, lastError: null })
+  updateState(statePath, current => ({ ...current, staged: record, lastError: null }))
   rmSync(join(config.root, 'state', BUILD_REQUEST_FILENAME), { force: true })
   if (options.json) {
     process.stdout.write(`${JSON.stringify({ ok: true, resumed: true, tag: record.tag, slot: record.slot, smoke: true, nextAction: 'apply' })}\n`)
@@ -202,11 +202,10 @@ export async function runStage(args: readonly string[], options: RunOptions): Pr
   }
   const config = loadConfig(configPath)
   const statePath = statePathOf(config)
-  let state = readState(statePath)
+  const state = readState(statePath)
   const progress = (line: string): void => { if (!options.json) process.stderr.write(`${line}\n`) }
   const fail = (code: number, message: string): number => {
-    state = { ...state, lastError: message }
-    writeState(statePath, state)
+    updateState(statePath, current => ({ ...current, lastError: message }))
     if (options.json) process.stdout.write(`${JSON.stringify({ ok: false, error: message, nextAction: code === 3 ? 'human' : 'retry' })}\n`)
     else process.stderr.write(`dsh-upgrade stage: ${message}\n`)
     return code
@@ -266,15 +265,16 @@ export async function runStage(args: readonly string[], options: RunOptions): Pr
 
     // Reuse a slot only when nothing would have to change in it: no patch can have been added
     // since, and the state still records this exact version in this slot as staged.
+    const prepared = state.staged
     const reused = !flags.force
       && config.patchFiles.length === 0
       && isPrepared(config, slot, target)
-      && state.staged?.tag === target
-      && state.staged?.slot === slot
-    if (reused) {
+      && prepared !== null
+      && prepared.tag === target
+      && prepared.slot === slot
+    if (reused && prepared !== null) {
       progress(`slot ${slot} is already prepared at ${target}`)
-      state = { ...state, staged: { ...state.staged, at: new Date().toISOString() } as SlotRecord, lastError: null }
-      writeState(statePath, state)
+      updateState(statePath, current => ({ ...current, staged: { ...prepared, at: new Date().toISOString() }, lastError: null }))
       if (options.json) process.stdout.write(`${JSON.stringify({ ok: true, tag: target, slot, alreadyPrepared: true })}\n`)
       return 0
     }
@@ -317,8 +317,7 @@ export async function runStage(args: readonly string[], options: RunOptions): Pr
       at: new Date().toISOString(),
       ...clientRecordOf(directory),
     }
-    state = { ...state, staged: record, lastError: null }
-    writeState(statePath, state)
+    updateState(statePath, current => ({ ...current, staged: record, lastError: null }))
     if (options.json) {
       process.stdout.write(`${JSON.stringify({
         ok: true,

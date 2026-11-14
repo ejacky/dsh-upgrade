@@ -17,7 +17,7 @@ import { describeLink, setLink } from '../engine/link.ts'
 import { acquireLock } from '../engine/lock.ts'
 import { startService, stopService, waitForService } from '../engine/service.ts'
 import { activeSlot, slotExists, slotPath, spareSlot, type SlotName } from '../engine/slots.ts'
-import { readState, statePathOf, writeState, withDeployed, type SlotRecord } from '../engine/state.ts'
+import { readState, statePathOf, updateState, withDeployed, type SlotRecord } from '../engine/state.ts'
 import { cliEntryPath } from '../engine/entry.ts'
 import { tagsAtHead } from '../engine/git.ts'
 import { newestTag } from '../engine/semver.ts'
@@ -165,9 +165,8 @@ async function executeSwitch(
 ): Promise<number> {
   const statePath = statePathOf(config)
   const outcome = await switchTo(config, target, tag, noStart)
-  const state = readState(statePath)
   if (!outcome.ok) {
-    writeState(statePath, { ...state, lastError: outcome.error ?? 'switch failed' })
+    updateState(statePath, current => ({ ...current, lastError: outcome.error ?? 'switch failed' }))
     if (json) {
       process.stdout.write(`${JSON.stringify({ ok: false, error: outcome.error ?? 'switch failed', nextAction: 'retry' })}\n`)
     } else {
@@ -190,7 +189,7 @@ async function executeSwitch(
     }
   }
   const record: SlotRecord = { tag, slot: target, at: new Date().toISOString(), ...client }
-  writeState(statePath, withDeployed(state, record))
+  updateState(statePath, current => withDeployed(current, record))
   if (json) process.stdout.write(`${JSON.stringify({ ok: true, tag, slot: target, started: !noStart })}\n`)
   else process.stdout.write(`serving ${tag} from slot ${target}\n`)
   return 0

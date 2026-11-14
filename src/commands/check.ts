@@ -9,7 +9,7 @@
  */
 import { existsSync } from 'node:fs'
 import { loadConfig, resolveConfigPath } from '../engine/config.ts'
-import { readState, statePathOf, writeState } from '../engine/state.ts'
+import { readState, statePathOf, updateState } from '../engine/state.ts'
 import { activeSlot, slotExists, slotPath, SLOT_NAMES } from '../engine/slots.ts'
 import { fetchTags, listTags, tagAtHead } from '../engine/git.ts'
 import { compareVersions, newestTag, parseTag } from '../engine/semver.ts'
@@ -74,7 +74,7 @@ export function runCheck(args: readonly string[], options: RunOptions): number {
   const repo = repositoryOf(config)
   if (repo === undefined) {
     const message = `no slot checkout under ${config.slotsRoot} (run "dsh-upgrade stage")`
-    writeState(statePath, { ...state, lastCheck: now, lastError: message })
+    updateState(statePath, current => ({ ...current, lastCheck: now, lastError: message }))
     if (options.json) {
       process.stdout.write(`${JSON.stringify({ ok: false, error: message, nextAction: 'stage' })}\n`)
     } else {
@@ -92,11 +92,11 @@ export function runCheck(args: readonly string[], options: RunOptions): number {
   const newer = latest !== undefined && (currentVersion === undefined || compareVersions(latest, currentVersion) > 0)
   const fetchError = fetched.ok ? undefined : fetched.stderr.trim()
 
-  writeState(statePath, {
-    ...state,
+  updateState(statePath, current => ({
+    ...current,
     lastCheck: now,
     lastError: fetchError === undefined ? null : `fetch failed: ${fetchError}`,
-  })
+  }))
 
   if (options.json) {
     process.stdout.write(`${JSON.stringify({
