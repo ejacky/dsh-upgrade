@@ -103,7 +103,7 @@ test('shortcuts --install writes, repeats, and removes the POSIX launchers', (co
     assert.ok(existsSync(path), `expected ${path}`)
     const text = readFileSync(path, 'utf8')
     assert.match(text, /^\[Desktop Entry\]$/m)
-    assert.match(text, /^(Exec=.*"toggle"|Exec=.*"apply" "--wait")$/m)
+    assert.match(text, /^(Exec=.*"toggle"|Exec=.*"update")$/m)
     assert.match(text, /^Icon=dsh-upgrade-(start|update)$/m)
     assert.match(text, /^Path=/m)
     assert.match(text, /^Terminal=false$/m)

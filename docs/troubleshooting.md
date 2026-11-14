@@ -58,6 +58,16 @@ Check `dsh-upgrade status` for the recorded error and `dsh-upgrade log --file st
 `stage` picks the newest matching tag unless `--tag` is given. If the workspace is offline, tags
 come from the last fetch; `--no-fetch` avoids a failing fetch but cannot invent newer tags.
 
+## The update launcher seems to do nothing
+
+`update` reports its conclusion in a desktop dialog when no terminal is attached, and that needs
+one of zenity, kdialog, yad, or xmessage. With none installed the click exits `3` with a sentence
+on stderr, which a launcher discards: install one, or run `dsh-upgrade update` in a terminal.
+
+Two conclusions have deliberate answers. `preparation already running` means a `stage` holds
+`state/layout.lock`; wait, or watch `logs/stage-<tag>.log`. `cannot reach <upstream> ... (unverified)`
+means the fetch failed; a launcher has no proxy variables, so run `check` from a shell that does.
+
 ## The tray does not appear
 
 The tray companion is Windows-only; on Linux `tray` exits `3` and points at `shortcuts`.

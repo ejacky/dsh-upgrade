@@ -9,9 +9,10 @@
  * @module dsh-upgrade/commands/power
  */
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants as fsConstants, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadConfig, resolveConfigPath, type Config } from '../engine/config.ts'
+import { guiQuestion, hasDisplay } from '../engine/dialog.ts'
 import { cliEntryPath } from '../engine/entry.ts'
 import { IS_WINDOWS, iconDirectory, portFree, shortcutDirectory, waitPortFree } from '../engine/host.ts'
 import { portOwner, startService, stopService, waitForService } from '../engine/service.ts'
@@ -28,62 +29,6 @@ import type { RunOptions } from '../cli.ts'
  */
 function unidentifiedListener(port: number): string {
   return `${port} is in use by a process this account cannot identify; find it with "sudo ss -ltnp 'sport = :${port}'"`
-}
-
-/**
- * Whether a graphical session is available to answer a dialog.
- * @returns `true` when `DISPLAY` or `WAYLAND_DISPLAY` names a session.
- */
-function hasDisplay(): boolean {
-  const display = process.env['DISPLAY']
-  const wayland = process.env['WAYLAND_DISPLAY']
-  return (display !== undefined && display !== '') || (wayland !== undefined && wayland !== '')
-}
-
-/**
- * Find an executable on `PATH`.
- * @param name - executable name.
- * @returns its absolute path, or `undefined` when it is not there.
- */
-function findExecutable(name: string): string | undefined {
-  const path = process.env['PATH']
-  if (path === undefined) return undefined
-  for (const directory of path.split(':')) {
-    if (directory === '') continue
-    const candidate = join(directory, name)
-    try {
-      accessSync(candidate, fsConstants.X_OK)
-      return candidate
-    } catch {
-      // Not in this directory; keep looking.
-    }
-  }
-  return undefined
-}
-
-/**
- * Ask a yes/no question in a desktop dialog.
- *
- * A POSIX launcher starts with no terminal, so this is the only way to honour "ask before
- * switching". The first toolkit present is used; `undefined` means none is installed and the
- * caller must refuse rather than guess.
- * @param question - the sentence shown to the person.
- * @returns `true` for yes, `false` for no, `undefined` when no dialog tool exists.
- */
-function guiQuestion(question: string): boolean | undefined {
-  const title = 'DeepSeek Harness'
-  const dialogs: readonly { readonly file: string, readonly args: readonly string[] }[] = [
-    { file: 'zenity', args: ['--question', `--title=${title}`, `--text=${question}`] },
-    { file: 'kdialog', args: ['--title', title, '--yesno', question] },
-    { file: 'yad', args: [`--title=${title}`, `--text=${question}`, '--button=No:1', '--button=Yes:0'] },
-    { file: 'xmessage', args: ['-center', '-title', title, '-buttons', 'No:1,Yes:0', '-default', 'No', question] },
-  ]
-  for (const dialog of dialogs) {
-    if (findExecutable(dialog.file) === undefined) continue
-    const result = spawnSync(dialog.file, [...dialog.args], { stdio: 'ignore' })
-    if (result.error === undefined) return result.status === 0
-  }
-  return undefined
 }
 
 /**
@@ -296,7 +241,7 @@ export const LAUNCHERS: readonly Launcher[] = [
  */
 export const POSIX_LAUNCHERS: readonly Launcher[] = [
   { name: 'dsh-upgrade-start', title: 'DeepSeek Harness: start or stop', command: 'toggle', icon: 'dsh-upgrade-start', wait: true },
-  { name: 'dsh-upgrade-update', title: 'DeepSeek Harness: update', command: 'apply --wait', icon: 'dsh-upgrade-update', wait: true },
+  { name: 'dsh-upgrade-update', title: 'DeepSeek Harness: update', command: 'update', icon: 'dsh-upgrade-update', wait: true },
 ]
 
 /** The two wrapper files of one launcher. */

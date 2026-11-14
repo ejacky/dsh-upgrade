@@ -26,6 +26,7 @@ import { runStage } from './commands/stage.ts'
 import { runStatus } from './commands/status.ts'
 import { runTask } from './commands/task.ts'
 import { runTray } from './commands/tray.ts'
+import { runUpdate } from './commands/update.ts'
 
 /** Documented exit codes. Scripts and the tray app branch on these. */
 const EXIT = {
@@ -85,6 +86,7 @@ const COMMANDS: Readonly<Record<string, CommandSpec>> = {
     implemented: true,
     run: runStage,
   },
+  update: { summary: 'serve what is staged, or report what the upstream has and prepare it', usage: '[--dry-run] [--no-fetch] [--no-start]', implemented: true, run: runUpdate },
   apply: {
     summary: 'switch to the staged version; rolls back automatically when startup fails',
     usage: '[--wait] [--no-start]',

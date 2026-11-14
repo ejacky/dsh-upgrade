@@ -239,3 +239,38 @@ test('toggle refuses to stop without consent when there is no terminal', async (
   assert.equal(refusal.nextAction, 'human')
   assert.match(refusal.error, /pass --yes/)
 })
+
+test('rollback serves the other slot and does not take the switch lock twice', async () => {
+  // Own fixture: the shared one tags two releases on one commit, and rollback resolves the
+  // slot's version as the newest tag pointing at HEAD.
+  const root = mkdtempSync(join(tmpdir(), 'dsh-upgrade-rollback-'))
+  const origin = join(root, 'origin')
+  mkdirSync(origin, { recursive: true })
+  git(['init', '-b', 'main'], origin)
+  writeFileSync(join(origin, 'package.json'), '{"name":"fixture","private":true}\n', 'utf8')
+  git(['add', '.'], origin)
+  git(['commit', '-m', 'first'], origin)
+  git(['tag', 'dsh-v0.2.1-rc.2'], origin)
+  writeFileSync(join(origin, 'later.txt'), 'later\n', 'utf8')
+  git(['add', '.'], origin)
+  git(['commit', '-m', 'second'], origin)
+  git(['tag', 'dsh-v0.2.1-rc.3'], origin)
+  const fakePnpm = join(root, 'fake-pnpm.mjs')
+  writeFileSync(fakePnpm, FAKE_PNPM, 'utf8')
+  writeFileSync(join(root, 'dsh-upgrade.json'), `${JSON.stringify({
+    schema: 1, root, upstream: origin, tagPattern: 'dsh-v*', webPort: await freePort(), smokePort: await freePort(),
+  }, null, 2)}\n`, 'utf8')
+  const env = { DSH_UPGRADE_PNPM_JS: fakePnpm, DSH_UPGRADE_START_TIMEOUT_MS: '8000' }
+
+  assert.equal(run(['stage', '--tag', 'dsh-v0.2.1-rc.2', '--json'], root, env).status, 0)
+  assert.equal(run(['apply', '--wait', '--no-start', '--json'], root, env).status, 0)
+  assert.equal(run(['stage', '--tag', 'dsh-v0.2.1-rc.3', '--json'], root, env).status, 0)
+  assert.equal(run(['apply', '--wait', '--no-start', '--json'], root, env).status, 0)
+
+  const back = run(['rollback', '--no-start', '--json'], root, env)
+  assert.equal(back.status, 0, back.stdout + back.stderr)
+  const report = JSON.parse(back.stdout) as { ok: boolean, tag: string, slot: string }
+  assert.equal(report.ok, true)
+  assert.equal(report.tag, 'dsh-v0.2.1-rc.2')
+  assert.equal(state(root).deployed?.tag, 'dsh-v0.2.1-rc.2')
+})

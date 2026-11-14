@@ -9,10 +9,8 @@
  */
 import { existsSync } from 'node:fs'
 import { loadConfig, resolveConfigPath } from '../engine/config.ts'
-import { readState, statePathOf, updateState } from '../engine/state.ts'
-import { activeSlot, slotExists, slotPath, SLOT_NAMES } from '../engine/slots.ts'
-import { fetchTags, listTags, tagAtHead } from '../engine/git.ts'
-import { compareVersions, newestTag, parseTag } from '../engine/semver.ts'
+import { statePathOf, updateState } from '../engine/state.ts'
+import { inspectUpstream } from '../engine/upstream.ts'
 import type { RunOptions } from '../cli.ts'
 
 /** `check` flags. */
@@ -31,19 +29,6 @@ function parseFlags(args: readonly string[]): CheckFlags {
     throw new Error(`unknown argument "${argument}"`)
   }
   return { fetch }
-}
-
-/**
- * The repository the slots live in: the serving slot, else any existing slot.
- * @param config - resolved tool configuration.
- */
-function repositoryOf(config: ReturnType<typeof loadConfig>): string | undefined {
-  const active = activeSlot(config)
-  if (active !== undefined && slotExists(config, active)) return slotPath(config, active)
-  for (const name of SLOT_NAMES) {
-    if (slotExists(config, name)) return slotPath(config, name)
-  }
-  return undefined
 }
 
 /**
@@ -68,11 +53,10 @@ export function runCheck(args: readonly string[], options: RunOptions): number {
   }
   const config = loadConfig(configPath)
   const statePath = statePathOf(config)
-  const state = readState(statePath)
   const now = new Date().toISOString()
+  const inspection = inspectUpstream(config, flags.fetch)
 
-  const repo = repositoryOf(config)
-  if (repo === undefined) {
+  if (!inspection.hasRepo) {
     const message = `no slot checkout under ${config.slotsRoot} (run "dsh-upgrade stage")`
     updateState(statePath, current => ({ ...current, lastCheck: now, lastError: message }))
     if (options.json) {
@@ -83,34 +67,26 @@ export function runCheck(args: readonly string[], options: RunOptions): number {
     return 4
   }
 
-  const fetched = flags.fetch ? fetchTags(repo, config.upstream) : { ok: true, stdout: '', stderr: '' }
-  const tags = listTags(repo, config.tagPattern)
-  const active = activeSlot(config)
-  const current = state.deployed?.tag ?? (active === undefined ? undefined : tagAtHead(slotPath(config, active)))
-  const latest = newestTag(tags, config.tagPattern)
-  const currentVersion = current === undefined ? undefined : parseTag(current, config.tagPattern)
-  const newer = latest !== undefined && (currentVersion === undefined || compareVersions(latest, currentVersion) > 0)
-  const fetchError = fetched.ok ? undefined : fetched.stderr.trim()
-
-  updateState(statePath, current => ({
-    ...current,
+  const { current, latest, newer, tags, fetchError } = inspection
+  updateState(statePath, state => ({
+    ...state,
     lastCheck: now,
     lastError: fetchError === undefined ? null : `fetch failed: ${fetchError}`,
   }))
 
   if (options.json) {
     process.stdout.write(`${JSON.stringify({
-      ok: fetched.ok,
+      ok: fetchError === undefined,
       current: current ?? null,
-      latest: latest?.tag ?? null,
+      latest: latest ?? null,
       newer: fetchError === undefined ? newer : false,
-      candidate: fetchError === undefined && newer ? latest?.tag ?? null : null,
+      candidate: fetchError === undefined && newer ? latest ?? null : null,
       tags,
       ...fetchError === undefined ? {} : { error: fetchError },
     })}\n`)
   } else if (fetchError !== undefined) {
     process.stderr.write(`dsh-upgrade check: could not fetch ${config.upstream}\n  ${fetchError}\n`)
-    process.stdout.write(`  local newest ${latest?.tag ?? '(none)'}  current ${current ?? '(none)'}\n`)
+    process.stdout.write(`  local newest ${latest ?? '(none)'}  current ${current ?? '(none)'}\n`)
   } else {
     const verdict = latest === undefined
       ? 'no matching tag'
@@ -121,12 +97,10 @@ export function runCheck(args: readonly string[], options: RunOptions): number {
       `dsh-upgrade check`,
       `  upstream  ${config.upstream}`,
       `  current   ${current ?? '(none)'}`,
-      `  newest    ${latest?.tag ?? '(none)'}`,
+      `  newest    ${latest ?? '(none)'}`,
       `  verdict   ${verdict}`,
       ...(newer && latest !== undefined ? [`  next      dsh-upgrade stage`] : []),
     ].join('\n') + '\n')
   }
-  return fetched.ok ? 0 : 4
+  return fetchError === undefined ? 0 : 4
 }
-
-

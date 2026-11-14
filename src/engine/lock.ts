@@ -140,3 +140,25 @@ export function acquireLock(path: string, staleMs = DEFAULT_STALE_MS): Lock | un
   }
   return undefined
 }
+
+/** A lock file's contents, once it names a process that is still running. */
+export interface LockHolder {
+  /** Process id recorded when the lock was taken. */
+  readonly pid: number
+  /** ISO timestamp of the moment the lock was taken. */
+  readonly startedAt: string
+}
+
+/**
+ * Read who holds a lock, without taking it.
+ *
+ * A record whose process is gone is a leftover, not a holder: the caller wants to know whether
+ * a layout action is running right now, not whether a crash once left a file behind.
+ * @param path - absolute path to the lock file.
+ * @returns the live holder, or `undefined` when the lock is absent, malformed, or stale.
+ */
+export function lockHolder(path: string): LockHolder | undefined {
+  const record = readRecord(path)
+  if (record === undefined || !isAlive(record.pid)) return undefined
+  return record
+}

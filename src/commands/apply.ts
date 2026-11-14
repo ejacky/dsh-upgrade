@@ -9,15 +9,13 @@
  * @module dsh-upgrade/commands/apply
  */
 import { spawn } from 'node:child_process'
-import { existsSync, openSync, closeSync, readFileSync } from 'node:fs'
+import { existsSync, openSync, closeSync } from 'node:fs'
 import { join } from 'node:path'
-import { loadConfig, resolveConfigPath } from '../engine/config.ts'
-import { waitPortFree } from '../engine/host.ts'
-import { describeLink, setLink } from '../engine/link.ts'
-import { acquireLock } from '../engine/lock.ts'
-import { startService, stopService, waitForService } from '../engine/service.ts'
-import { activeSlot, slotExists, slotPath, spareSlot, type SlotName } from '../engine/slots.ts'
-import { readState, statePathOf, updateState, withDeployed, type SlotRecord } from '../engine/state.ts'
+import { loadConfig, resolveConfigPath, type Config } from '../engine/config.ts'
+import { describeLink } from '../engine/link.ts'
+import { switchToStagedSlot } from '../engine/switch.ts'
+import { slotExists, slotPath, spareSlot, type SlotName } from '../engine/slots.ts'
+import { readState, statePathOf } from '../engine/state.ts'
 import { cliEntryPath } from '../engine/entry.ts'
 import { tagsAtHead } from '../engine/git.ts'
 import { newestTag } from '../engine/semver.ts'
@@ -64,91 +62,8 @@ function parseFlags(args: readonly string[]): ApplyFlags {
   return { wait, execute, ...slot === undefined ? {} : { slot }, ...tag === undefined ? {} : { tag }, noStart }
 }
 
-/** The outcome of one switch attempt. */
-interface SwitchOutcome {
-  readonly ok: boolean
-  readonly slot: SlotName
-  readonly tag: string
-  readonly error?: string
-}
-
 /**
- * Perform one switch, rolling back when the new slot does not answer.
- * @param config - resolved tool configuration.
- * @param target - slot to serve.
- * @param tag - tag expected in that slot.
- * @param noStart - flip the link without touching the server (tests, or a stopped machine).
- */
-async function switchTo(
-  config: Parameters<typeof waitForService>[0],
-  target: SlotName,
-  tag: string,
-  noStart: boolean,
-): Promise<SwitchOutcome> {
-  const previous = activeSlot(config)
-  const previousTag = previous === undefined ? undefined : newestTag(tagsAtHead(slotPath(config, previous)), config.tagPattern)?.tag
-  const directory = slotPath(config, target)
-  // The slot may have been re-checked-out since it was staged; switching to it would record a
-  // version that is not there.
-  if (!tagsAtHead(directory).includes(tag)) {
-    return { ok: false, slot: target, tag, error: `slot ${target} is no longer at ${tag}; run "dsh-upgrade stage" again` }
-  }
-  try {
-    setLink(config.stablePath, directory)
-  } catch (error) {
-    return { ok: false, slot: target, tag, error: (error as Error).message }
-  }
-  // `--no-start` flips the link and leaves the running server alone: stopping it would leave
-  // the machine with nothing serving while reporting success.
-  if (noStart) return { ok: true, slot: target, tag }
-
-  stopService(config.webPort)
-  await waitPortFree(config.webPort)
-
-  let started
-  try {
-    started = startService(config, directory)
-  } catch (error) {
-    // The old server is already stopped: restore the previous slot *and* start it again,
-    // otherwise a failed switch would leave the machine serving nothing.
-    if (previous !== undefined) {
-      setLink(config.stablePath, slotPath(config, previous))
-      try {
-        const restarted = startService(config, slotPath(config, previous))
-        await waitForService(config, restarted.logPath, restarted.pid)
-      } catch {
-        // Reported below; the operator can start the old version by hand.
-      }
-    }
-    return { ok: false, slot: target, tag, error: (error as Error).message }
-  }
-  const ready = await waitForService(config, started.logPath, started.pid)
-  if (ready) return { ok: true, slot: target, tag }
-
-  // Roll back: the previous slot becomes the stable path again and is restarted.
-  stopService(config.webPort)
-  await waitPortFree(config.webPort)
-  if (previous !== undefined) {
-    setLink(config.stablePath, slotPath(config, previous))
-    try {
-      const restarted = startService(config, slotPath(config, previous))
-      await waitForService(config, restarted.logPath, restarted.pid)
-    } catch {
-      // Leaving the old slot in place is still better than serving nothing new; the caller
-      // reports the failure and the operator can start it by hand.
-    }
-  }
-  return {
-    ok: false,
-    slot: target,
-    tag,
-    error: `new version did not answer on ${config.webPort}${previous === undefined ? '' : `; rolled back to slot ${previous}${previousTag === undefined ? '' : ` (${previousTag})`}`}`,
-  }
-}
-
-/**
- * Worker body: switch and record the result. Runs in the detached process, or in the
- * foreground with `--wait`.
+ * Render one switch attempt for `apply` itself (the detached worker, or `--wait`).
  * @param config - resolved tool configuration.
  * @param target - slot to serve.
  * @param tag - tag to record.
@@ -157,39 +72,25 @@ async function switchTo(
  * @returns the process exit code.
  */
 async function executeSwitch(
-  config: Parameters<typeof waitForService>[0],
+  config: Config,
   target: SlotName,
   tag: string,
   noStart: boolean,
   json: boolean,
 ): Promise<number> {
-  const statePath = statePathOf(config)
-  const outcome = await switchTo(config, target, tag, noStart)
-  if (!outcome.ok) {
-    updateState(statePath, current => ({ ...current, lastError: outcome.error ?? 'switch failed' }))
+  const attempt = await switchToStagedSlot(config, target, tag, noStart)
+  if (attempt.kind === 'busy') {
+    process.stderr.write('dsh-upgrade apply: another layout action is running\n')
+    return 3
+  }
+  if (attempt.kind === 'failed') {
     if (json) {
-      process.stdout.write(`${JSON.stringify({ ok: false, error: outcome.error ?? 'switch failed', nextAction: 'retry' })}\n`)
+      process.stdout.write(`${JSON.stringify({ ok: false, error: attempt.error, nextAction: 'retry' })}\n`)
     } else {
-      process.stderr.write(`dsh-upgrade apply: ${outcome.error ?? 'switch failed'}\n`)
+      process.stderr.write(`dsh-upgrade apply: ${attempt.error}\n`)
     }
     return 4
   }
-  // Keep the client metadata `stage` recorded: `status` reports the serving build's frontend.
-  const buildRecord = join(slotPath(config, target), '.dsh-build', 'client-build-environment.json')
-  let client: { clientVersion?: string, clientArtifacts?: number } = {}
-  if (existsSync(buildRecord)) {
-    try {
-      const parsed = JSON.parse(readFileSync(buildRecord, 'utf8')) as { environment?: { DSH_CLIENT_VERSION?: unknown }, artifacts?: { fileCount?: unknown } }
-      const version = parsed.environment?.DSH_CLIENT_VERSION
-      const count = parsed.artifacts?.fileCount
-      if (typeof version === 'string') client = { ...client, clientVersion: version }
-      if (typeof count === 'number') client = { ...client, clientArtifacts: count }
-    } catch {
-      // A malformed record only costs the display fields.
-    }
-  }
-  const record: SlotRecord = { tag, slot: target, at: new Date().toISOString(), ...client }
-  updateState(statePath, current => withDeployed(current, record))
   if (json) process.stdout.write(`${JSON.stringify({ ok: true, tag, slot: target, started: !noStart })}\n`)
   else process.stdout.write(`serving ${tag} from slot ${target}\n`)
   return 0
@@ -217,18 +118,8 @@ export async function runApply(args: readonly string[], options: RunOptions): Pr
 
   if (flags.execute) {
     if (flags.slot === undefined || flags.tag === undefined) return 2
-    // The worker mutates the layout, so it holds the same lock as `stage`.
-    const workerLock = acquireLock(join(config.root, 'state', 'layout.lock'))
-    if (workerLock === undefined) {
-      process.stderr.write('dsh-upgrade apply: another layout action is running\n')
-      return 3
-    }
-    try {
-      // The worker writes to a log file, where a sentence reads better than JSON.
-      return await executeSwitch(config, flags.slot, flags.tag, flags.noStart, false)
-    } finally {
-      workerLock.release()
-    }
+    // The worker writes to a log file, where a sentence reads better than JSON.
+    return await executeSwitch(config, flags.slot, flags.tag, flags.noStart, false)
   }
 
   const state = readState(statePathOf(config))
@@ -265,13 +156,7 @@ export async function runApply(args: readonly string[], options: RunOptions): Pr
     return 0
   }
 
-  const lock = acquireLock(join(config.root, 'state', 'layout.lock'))
-  if (lock === undefined) return applyFailure('dsh-upgrade apply: another switch is running', 3, options)
-  try {
-    return await executeSwitch(config, staged.slot, staged.tag, flags.noStart, options.json)
-  } finally {
-    lock.release()
-  }
+  return await executeSwitch(config, staged.slot, staged.tag, flags.noStart, options.json)
 }
 
 /**
@@ -311,14 +196,12 @@ export async function runRollback(args: readonly string[], options: RunOptions):
   const tag = newestTag(tagsAtHead(slotPath(config, target)), config.tagPattern)?.tag
   if (tag === undefined) return rollbackFailure(`slot ${target} is not at a tag matching ${config.tagPattern}`, 4, options)
 
-  // A rollback writes the same files as a switch, so it takes the same lock.
-  const lock = acquireLock(join(config.root, 'state', 'layout.lock'))
-  if (lock === undefined) return rollbackFailure('another layout action is running', 3, options)
-  try {
-    return await executeSwitch(config, target, tag, noStart, options.json)
-  } finally {
-    lock.release()
-  }
+  const attempt = await switchToStagedSlot(config, target, tag, noStart)
+  if (attempt.kind === 'busy') return rollbackFailure('another layout action is running', 3, options)
+  if (attempt.kind === 'failed') return rollbackFailure(attempt.error, 4, options)
+  if (options.json) process.stdout.write(`${JSON.stringify({ ok: true, tag, slot: target, started: !noStart })}\n`)
+  else process.stdout.write(`serving ${tag} from slot ${target}\n`)
+  return 0
 }
 
 /**

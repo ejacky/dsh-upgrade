@@ -62,6 +62,31 @@ build, smoke-test on `smokePort` with an isolated `DSH_HOME`, then record it as 
   `{ok, tag, slot, alreadyPrepared: true}`; `--resume` emits
   `{ok, resumed: true, tag, slot, smoke, nextAction}`.
 
+### `update [--dry-run] [--no-fetch] [--no-start]`
+The launcher's one-click path, and the only command that answers "is there anything to update?".
+It never acts silently and never serves a version nobody clicked for.
+
+- **A staged version is recorded** — switch to it through the same path as `apply --wait`, then
+  report `switched to <tag>`. A graphical, non-interactive run asks first, because the switch
+  restarts the server on `webPort` and drops running sessions; when no dialog toolkit exists it
+  exits `3` instead of switching unasked.
+- **Nothing is staged** — run `check`, then report exactly one conclusion:
+  - `already up to date (<tag>)`, exit `0`;
+  - a newer tag — start `stage --tag <tag>` **detached** (output in `logs/stage-<tag>.log`) and
+    report `preparing`. A live `state/layout.lock` means one preparation already runs; that is
+    reported with its pid instead of spawning a second stage;
+  - the fetch failed — compare against the tags already fetched, say `(unverified)`, and exit `4`.
+    A failed fetch is never reported as "up to date".
+
+`--json` emits one object: `{ok, outcome, ...}` where `outcome` is `current`, `switched`,
+`preparing`, `cancelled`, `check-failed`, `usage`, or `environment`. `usage` exits `2`; a missing
+configuration, an unreachable upstream, or a switch that failed exits `4`; a held
+`state/layout.lock` and a switch that needs consent no dialog can ask for exit `3`. `preparing`
+carries `tag` and, when a preparation is already running, its `pid`. `--dry-run` prints the decision —
+including, when it would prepare a tag, the exact argv — without spawning or switching.
+`--no-fetch` compares local tags. `--no-start` is passed to the switch and leaves a running
+server alone.
+
 ### `apply [--wait] [--no-start]`
 Flips the stable-path link to the staged slot, stops the old server, starts the new one, and waits
 for it to answer. A failed start restores **and restarts** the previous slot, so the service keeps
@@ -109,7 +134,9 @@ UTF-16LE so non-ASCII paths survive (the `.cmd` copies stay ASCII) plus desktop 
 Linux they are `.desktop` entries in `$XDG_DATA_HOME/applications` (default
 `~/.local/share/applications`) with `Icon=` names backed by SVGs installed under
 `$XDG_DATA_HOME/icons/hicolor/scalable/apps`. The start/stop entry runs `toggle` without
-`--yes`, so it asks before acting. There is no tray entry on Linux because there is no tray.
+`--yes`, so it asks before acting. The update entry runs `update` on Linux, so a click always
+reports a conclusion; on Windows it stays `apply --wait` and the tray reports the check. There is
+no tray entry on Linux because there is no tray.
 
 ### `tray [--dry-run]`
 Runs the PowerShell 7 tray companion (Windows). `--dry-run` prints the exact command, which is

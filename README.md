@@ -62,6 +62,7 @@ whether this machine's protection software forces builds into an administrator c
 | "Is the port free?" | the `netstat` listener table | the `/proc` listener table, then a bind probe |
 | Watcher | Task Scheduler entry (`task install`) | systemd user timer (`task install`) |
 | Launchers | `.cmd` + `.vbs` + desktop `.lnk` | `.desktop` entries in the application menu |
+| "Update" launcher | runs `apply --wait`; the tray reports the check | runs `update`, which reports its conclusion in a desktop dialog |
 | Tray | `engine-ps/tray.ps1` | not available; `tray` exits `3` and points at the launchers |
 | Installer | `setup.cmd` | `setup.sh` |
 | Release artifact | `dsh-upgrade-<version>.zip` | `dsh-upgrade-<version>.tar.gz` |
@@ -70,7 +71,7 @@ whether this machine's protection software forces builds into an administrator c
 
 ```
 dsh-upgrade init [--root <dir>] [--upstream <url>] [--force]
-dsh-upgrade status | check | stage | apply | rollback | toggle | start | stop
+dsh-upgrade status | check | stage | update | apply | rollback | toggle | start | stop
 dsh-upgrade doctor [--fix]
 dsh-upgrade patch list | verify | add | remove
 dsh-upgrade shortcuts [--install|--remove]
