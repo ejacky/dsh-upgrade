@@ -60,6 +60,11 @@ come from the last fetch; `--no-fetch` avoids a failing fetch but cannot invent 
 
 ## The update launcher seems to do nothing
 
+A launcher is a copy, not a reference: `.desktop`/`.lnk` files record the exact arguments of the
+`dsh-upgrade` they were installed with. After upgrading the tool, run `dsh-upgrade shortcuts
+--install` again, or the old entry keeps running the old command (an `apply --wait` that exits `3`
+into a closed terminal looks identical to a dead button).
+
 `update` reports its conclusion in a desktop dialog when no terminal is attached, and that needs
 one of zenity, kdialog, yad, or xmessage. With none installed the click exits `3` with a sentence
 on stderr, which a launcher discards: install one, or run `dsh-upgrade update` in a terminal.
