@@ -10,11 +10,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-
-const repoRoot = join(import.meta.dirname, '..')
-const cliPath = join(repoRoot, 'src', 'cli.ts')
+import { cliPath, proxyFreeEnv, runAsync } from './helpers/cli.ts'
 
 /** Run the CLI in a directory. */
 function run(args: readonly string[], cwd: string): { status: number, stdout: string, stderr: string } {
@@ -83,6 +82,138 @@ test('check fetches new tags from the configured upstream', () => {
   assert.equal(result.status, 0, result.stderr)
   const report = JSON.parse(result.stdout) as { latest: string | null }
   assert.equal(report.latest, 'dsh-v0.2.1-rc.3')
+})
+
+test('check sends its fetch through the configured gitProxy', async (t) => {
+  const { root } = fixture()
+  const received: string[] = []
+  // A recording proxy: answering 502 proves the request arrived here and not at the upstream.
+  const proxy = createServer((request, response) => {
+    received.push(request.url ?? '')
+    response.writeHead(502, { connection: 'close' })
+    response.end('proxy refused\n')
+  })
+  await new Promise<void>(resolve => { proxy.listen(0, '127.0.0.1', resolve) })
+  const address = proxy.address()
+  assert.ok(typeof address === 'object' && address !== null, 'the proxy must report its port')
+  t.after(async () => {
+    proxy.closeAllConnections()
+    await new Promise<void>(resolve => { proxy.close(() => resolve()) })
+  })
+
+  const configPath = join(root, 'dsh-upgrade.json')
+  const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
+  writeFileSync(configPath, `${JSON.stringify({
+    ...config,
+    upstream: 'http://example.invalid/repo.git',
+    gitProxy: `http://127.0.0.1:${address.port}`,
+  }, null, 2)}\n`, 'utf8')
+
+  // Neither a dead environment proxy nor a wildcard NO_PROXY may win over `gitProxy`. The dead
+  // proxy is defence in depth; the wildcard `NO_PROXY` is the case that would otherwise bypass it.
+  const result = await runAsync(['check', '--json'], root, proxyFreeEnv({
+    http_proxy: 'http://127.0.0.1:1',
+    HTTP_PROXY: 'http://127.0.0.1:1',
+    NO_PROXY: '*',
+    no_proxy: '*',
+    DSH_UPGRADE_GIT_TIMEOUT_MS: '15000',
+  }))
+
+  assert.ok(
+    received.some(url => url === 'http://example.invalid/repo.git/info/refs?service=git-upload-pack'),
+    `the fetch must reach the proxy, received: ${received.join(' | ')}`,
+  )
+  assert.equal(result.status, 4, result.stderr)
+  const report = JSON.parse(result.stdout) as { ok: boolean, error?: string, proxy?: boolean }
+  assert.equal(report.ok, false)
+  assert.equal(report.proxy, true, 'the failure must name the configured proxy')
+  assert.match(report.error ?? '', /502/, 'the failure must be the proxy answer, not a DNS fallback')
+  assert.doesNotMatch(report.error ?? '', /Could not resolve host/, 'NO_PROXY must not bypass the proxy')
+  const state = JSON.parse(readFileSync(join(root, 'state', 'upgrade-state.json'), 'utf8')) as { lastError: string | null }
+  assert.match(state.lastError ?? '', /^fetch failed:/)
+})
+
+test('check inherits the ambient proxy when gitProxy is unset', async (t) => {
+  const { root } = fixture()
+  const received: string[] = []
+  const proxy = createServer((request, response) => {
+    received.push(request.url ?? '')
+    response.writeHead(502, { connection: 'close' })
+    response.end('proxy refused\n')
+  })
+  await new Promise<void>(resolve => { proxy.listen(0, '127.0.0.1', resolve) })
+  const address = proxy.address()
+  assert.ok(typeof address === 'object' && address !== null, 'the proxy must report its port')
+  t.after(async () => {
+    proxy.closeAllConnections()
+    await new Promise<void>(resolve => { proxy.close(() => resolve()) })
+  })
+
+  const configPath = join(root, 'dsh-upgrade.json')
+  const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
+  writeFileSync(configPath, `${JSON.stringify({
+    ...config,
+    upstream: 'http://example.invalid/repo.git',
+  }, null, 2)}\n`, 'utf8')
+
+  const result = await runAsync(['check', '--json'], root, proxyFreeEnv({
+    http_proxy: `http://127.0.0.1:${address.port}`,
+    DSH_UPGRADE_GIT_TIMEOUT_MS: '15000',
+  }))
+  assert.ok(
+    received.some(url => url === 'http://example.invalid/repo.git/info/refs?service=git-upload-pack'),
+    `without gitProxy, git must inherit http_proxy, received: ${received.join(' | ')}`,
+  )
+  assert.equal(result.status, 4, result.stderr)
+  const report = JSON.parse(result.stdout) as { proxy?: boolean }
+  assert.equal(report.proxy, undefined, 'no gitProxy means no proxy flag')
+})
+
+test('check sends an https fetch through gitProxy as a CONNECT tunnel', async (t) => {
+  const { root } = fixture()
+  const tunnels: string[] = []
+  const proxy = createServer((_request, response) => {
+    response.writeHead(502, { connection: 'close' })
+    response.end('proxy refused\n')
+  })
+  proxy.on('connect', (request, socket) => {
+    tunnels.push(request.url ?? '')
+    socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
+  })
+  await new Promise<void>(resolve => { proxy.listen(0, '127.0.0.1', resolve) })
+  const address = proxy.address()
+  assert.ok(typeof address === 'object' && address !== null, 'the proxy must report its port')
+  t.after(async () => {
+    proxy.closeAllConnections()
+    await new Promise<void>(resolve => { proxy.close(() => resolve()) })
+  })
+
+  const configPath = join(root, 'dsh-upgrade.json')
+  const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
+  writeFileSync(configPath, `${JSON.stringify({
+    ...config,
+    upstream: 'https://example.invalid/repo.git',
+    gitProxy: `http://127.0.0.1:${address.port}`,
+  }, null, 2)}\n`, 'utf8')
+
+  const result = await runAsync(['check', '--json'], root, proxyFreeEnv({ DSH_UPGRADE_GIT_TIMEOUT_MS: '15000' }))
+  assert.ok(
+    tunnels.some(url => url === 'example.invalid:443'),
+    `an https fetch must CONNECT through the proxy, received: ${tunnels.join(' | ')}`,
+  )
+  assert.equal(result.status, 4, result.stderr)
+})
+
+test('init --force rewrites the configuration and drops gitProxy', () => {
+  const { root } = fixture()
+  const configPath = join(root, 'dsh-upgrade.json')
+  const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
+  writeFileSync(configPath, `${JSON.stringify({ ...config, gitProxy: 'http://127.0.0.1:7897' }, null, 2)}\n`, 'utf8')
+
+  const forced = run(['init', '--root', root, '--force', '--json'], root)
+  assert.equal(forced.status, 0, forced.stderr)
+  const after = JSON.parse(readFileSync(configPath, 'utf8')) as { gitProxy: string | null }
+  assert.equal(after.gitProxy, null)
 })
 
 test('check never proposes an older or equal version, and records the check time', () => {

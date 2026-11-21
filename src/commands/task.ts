@@ -757,7 +757,9 @@ function linuxInstall(config: Config, paths: TaskPaths, flags: TaskFlags, option
   const service = serviceUnitText(config, paths)
   const timer = timerUnitText(unit, flags.interval)
   const environment = unitEnvironment().map(entry => entry.slice(0, entry.indexOf('=')))
-  const hasProxy = environment.some(name => /proxy/i.test(name))
+  // `no_proxy` is a bypass, not a proxy: an install that only sets it still has no route.
+  const hasProxy = environment.some(name => /^(https?|all)_proxy$/i.test(name))
+  const gitCovered = hasProxy || config.gitProxy !== null
   const fail = (message: string): number => {
     // Units that were never proven to work are removed: `status` reads the files, so a leftover
     // unit would make it report an install that systemd rejected. `enable` may already have
@@ -835,7 +837,10 @@ function linuxInstall(config: Config, paths: TaskPaths, flags: TaskFlags, option
     `  unit     ${units.timer}`,
     `  log      ${paths.log}`,
     `  env      ${environment.join(', ')}`,
-    ...hasProxy ? [] : ['  !        no proxy in this shell; if the fetch cannot reach GitHub, set http_proxy/https_proxy and re-run "task install"'],
+    ...gitCovered ? [] : ['  !        no proxy in this shell and no gitProxy in the config; if the fetch cannot reach GitHub, set http_proxy/https_proxy and re-run "task install"'],
+    ...gitCovered && !hasProxy
+      ? ['  !        git uses the configured gitProxy; pnpm still has no proxy in this shell — set http_proxy/https_proxy if the install needs one']
+      : [],
     '  the timer prepares a new version; it never switches to it',
     '  to keep it running while logged out: loginctl enable-linger "$USER"',
   ].join('\n') + '\n')

@@ -14,6 +14,9 @@ directory.
 | `4` | environment or probe failure (no configuration, no checkout, missing tool) |
 | `5` | reserved for a command that is part of the surface but not implemented |
 
+`update` is the exception to "lock held": when a preparation already holds `state/layout.lock`
+it reports `preparing` and exits `0`, because the click got the answer it needed.
+
 ## Configuration (`dsh-upgrade.json`)
 
 | Field | Default | Meaning |
@@ -22,6 +25,7 @@ directory.
 | `stablePath` | `<root>/deepseek-harness` | link that serves one slot (junction on Windows, symlink elsewhere) |
 | `slotsRoot` | `<root>/dsh-slots` | the two checkouts |
 | `upstream` | the DSH repository | git URL to follow |
+| `gitProxy` | `null` | proxy URL for upstream git (`fetch`, `clone`, `ls-remote`), e.g. `http://127.0.0.1:7897` |
 | `tagPattern` | `dsh-v*` | which tags are releases |
 | `webPort` | `3080` | port the serving app listens on |
 | `smokePort` | `3099` | port a staged version is proven on |
@@ -29,11 +33,24 @@ directory.
 | `buildGateConcurrency` | `1` | gate parallelism for `pnpm run build` |
 | `patchFiles` | `[]` | source patches applied to every staged slot |
 
+`gitProxy` is how a launcher click gets a proxy: a `.desktop`/`.lnk` does not inherit variables
+exported in an interactive shell, while `check`, `update`, and the watcher all read this one
+configuration file. It applies only to upstream git commands on HTTP(S) remotes; setting it with
+an SSH, `git://`, or local upstream is a configuration error and every command refuses to load.
+It is not used by pnpm: a launcher-spawned `stage` only has the desktop session's
+`http_proxy`/`https_proxy` (which may be absent), so run the stage from a shell with the proxy
+when the registry also needs it. While it is set, the git child runs
+without inherited proxy or `no_proxy` variables, so the shell cannot bypass it; a global
+`http.<url>.proxy` and `url.<base>.insteadOf` still outrank this invocation. The URL is passed to
+git on its command line: prefer a local proxy without credentials (git's error output is redacted
+for the configured URL, but the process list is not). Unset it to return to git's own environment
+and configuration.
+
 ## Layout and lifecycle
 
 ### `init [--root <dir>] [--upstream <url>] [--force]`
 Creates the directories, the configuration, and an empty state file. `--force` rewrites an
-existing configuration.
+existing configuration from defaults, which drops a hand-added `gitProxy`; add it back afterwards.
 
 ### `status`
 Prints versions, slots, staged version, and the last error. `--json`: `{ok, configPath,
@@ -41,7 +58,9 @@ stablePath, activeSlot, deployed, staged, lastCheck, lastError, slots}`.
 
 ### `check [--no-fetch]`
 Fetches tags and compares strictly by semver. `--json`: `{ok, current, latest, newer, candidate,
-tags}`; when the check cannot run it emits `{ok: false, error, nextAction}` and exits `4`. A
+tags}`. A fetch failure emits the same object with `ok: false`, `newer: false`, `candidate: null`,
+`error`, and `proxy: true` when `gitProxy` is configured, then exits `4`; no slot emits
+`{ok: false, error, nextAction: "stage"}`. A
 candidate is only ever a strictly newer version; a re-tagged or older release is never proposed.
 
 ### `stage [--tag <tag>] [--skip-build] [--skip-install] [--force] [--no-fetch] [--resume]`
@@ -75,14 +94,20 @@ It never acts silently and never serves a version nobody clicked for.
   - a newer tag — start `stage --tag <tag>` **detached** (output in `logs/stage-<tag>.log`) and
     report `preparing`. A live `state/layout.lock` means one preparation already runs; that is
     reported with its pid instead of spawning a second stage;
-  - the fetch failed — compare against the tags already fetched, say `(unverified)`, and exit `4`.
+  - the fetch failed — if a stage holds the lock, report its `pid` and `unverified` (exit `0`);
+    otherwise compare against the tags already fetched, say `(unverified)`, and exit `4`.
     A failed fetch is never reported as "up to date".
 
 `--json` emits one object: `{ok, outcome, ...}` where `outcome` is `current`, `switched`,
 `preparing`, `cancelled`, `check-failed`, `usage`, or `environment`. `usage` exits `2`; a missing
-configuration, an unreachable upstream, or a switch that failed exits `4`; a held
-`state/layout.lock` and a switch that needs consent no dialog can ask for exit `3`. `preparing`
-carries `tag` and, when a preparation is already running, its `pid`. `--dry-run` prints the decision —
+configuration, an unreachable upstream (unless a preparation already holds the lock), or a switch
+that failed exits `4`; a switch blocked by a held `state/layout.lock`, and a switch that needs
+consent no dialog can ask for, exit `3`.
+`preparing` with a live lock exits `0`: the click found a preparation already running. `preparing`
+carries `tag` and, when a preparation is already running, its `pid`; after a failed fetch `tag` is
+`null`, `latest` holds the newest local tag, and the object also carries `unverified: true`, the
+`error`, and `proxy: true` when `gitProxy` is configured. `check-failed` adds `proxy: true` when
+the failed fetch ran through a configured `gitProxy`. `--dry-run` prints the decision —
 including, when it would prepare a tag, the exact argv — without spawning or switching.
 `--no-fetch` compares local tags. `--no-start` is passed to the switch and leaves a running
 server alone.
@@ -160,8 +185,10 @@ when a newer tag exists. It never applies.
   `--dry-run --json` returns `serviceUnitText`, `timerUnitText`, `unit`, `environment`, and
   `registration` without writing anything. The unit pins the installing shell's `PATH` and any
   proxy variables (`http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`, upper or lower case), so
-  `git fetch` behaves the way it did in that shell; with no proxy set, `install` prints a warning
-  because the user manager does not have one either.
+  pnpm and git behave the way they did in that shell. A configured `gitProxy` needs no unit
+  environment and applies to upstream git; the pinned variables still cover pnpm. In text mode
+  `install` warns when neither a pinned proxy nor `gitProxy` exists, and separately when `gitProxy`
+  covers git but pnpm has no proxy in that shell (`--json` has no warning field).
 - Both platforms write `logs/watch.log`, one line per pass; each line starts with the pass
   instant in local time with its numeric UTC offset (e.g. `2026-12-25T11:14:34.615+08:00`).
 

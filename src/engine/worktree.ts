@@ -98,7 +98,7 @@ export function ensureCheckout(config: Config, slot: SlotName, tag: string, logg
       return { created: true }
     }
     logger(`cloning ${config.upstream} into slot ${slot}`)
-    const cloned = git(['clone', config.upstream, path], config.root)
+    const cloned = git(['clone', config.upstream, path], config.root, config.gitProxy)
     if (!cloned.ok) throw new Error(`git clone failed: ${cloned.stderr.trim()}`)
     const checkout = git(['checkout', '--detach', tag], path)
     if (!checkout.ok) throw new Error(`git checkout ${tag} failed: ${checkout.stderr.trim()}`)

@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } fro
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { defaultConfig, loadConfig, parseConfig, saveConfig } from '../src/engine/config.ts'
+import { gitArgs, redactProxy } from '../src/engine/git.ts'
 import { emptyState, readState, statePathOf, updateState, withDeployed, writeState } from '../src/engine/state.ts'
 import { spawn } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
@@ -24,6 +25,57 @@ test('defaults derive the stable path and slots from root', () => {
   assert.equal(config.tagPattern, 'dsh-v*')
   assert.equal(config.webPort, 3080)
   assert.deepEqual(config.patchFiles, [])
+  assert.equal(config.gitProxy, null, 'a configuration without a proxy leaves git alone')
+})
+
+test('gitProxy is validated, trimmed, and needs an http(s) upstream', () => {
+  const dir = scratch()
+  const withProxy = parseConfig({
+    root: dir,
+    upstream: 'https://example.invalid/repo.git',
+    gitProxy: '  http://127.0.0.1:7897  ',
+  }, dir)
+  assert.equal(withProxy.gitProxy, 'http://127.0.0.1:7897')
+
+  assert.throws(() => parseConfig({ root: dir, gitProxy: '' }, dir), /gitProxy/)
+  assert.throws(() => parseConfig({ root: dir, gitProxy: '127.0.0.1:7897' }, dir), /gitProxy/)
+  assert.throws(() => parseConfig({ root: dir, gitProxy: 'http://127.0.0.1:7897\n' }, dir), /control characters/)
+  assert.throws(() => parseConfig({ root: dir, gitProxy: 'http://127.0.0.1:7897/status' }, dir), /path/)
+  assert.throws(
+    () => parseConfig({ root: dir, upstream: 'git@github.com:deepseek-ai/deepseek-harness.git', gitProxy: 'http://127.0.0.1:7897' }, dir),
+    /http\(s\) "upstream"/,
+    'an SSH remote cannot use an HTTP proxy',
+  )
+  assert.throws(
+    () => parseConfig({ root: dir, upstream: 'git://example.invalid/repo.git', gitProxy: 'http://127.0.0.1:7897' }, dir),
+    /http\(s\) "upstream"/,
+  )
+  assert.throws(
+    () => parseConfig({ root: dir, upstream: join(dir, 'local-repo'), gitProxy: 'http://127.0.0.1:7897' }, dir),
+    /http\(s\) "upstream"/,
+  )
+
+  // Existing users with an SSH remote and no proxy keep loading; SOCKS proxies are accepted.
+  const ssh = parseConfig({ root: dir, upstream: 'git@github.com:deepseek-ai/deepseek-harness.git' }, dir)
+  assert.equal(ssh.gitProxy, null)
+  const socks = parseConfig({ root: dir, upstream: 'https://example.invalid/repo.git', gitProxy: 'socks5h://127.0.0.1:1080' }, dir)
+  assert.equal(socks.gitProxy, 'socks5h://127.0.0.1:1080')
+})
+
+test('redactProxy hides a credentialed proxy URL in git output', () => {
+  const proxy = 'http://user:secret@127.0.0.1:7897'
+  const text = `fatal: Invalid proxy URL '${proxy}': nope\n${proxy}/`
+  const redacted = redactProxy(text, proxy)
+  assert.doesNotMatch(redacted, /secret/)
+  assert.match(redacted, /<gitProxy>/)
+  assert.equal(redactProxy('plain', null), 'plain')
+})
+
+test('gitArgs inserts the proxy before the subcommand, and nothing when unset', () => {
+  assert.deepEqual(gitArgs(['fetch', '--tags', 'https://example.invalid/x.git'], null),
+    ['fetch', '--tags', 'https://example.invalid/x.git'])
+  assert.deepEqual(gitArgs(['clone', 'https://example.invalid/x.git', 'slot'], 'http://127.0.0.1:7897'),
+    ['-c', 'http.proxy=http://127.0.0.1:7897', 'clone', 'https://example.invalid/x.git', 'slot'])
 })
 
 test('parseConfig validates ports and patch lists', () => {
@@ -49,6 +101,7 @@ test('a configuration written for the retired plugin still loads', () => {
   }, null, 2)}\n`, 'utf8')
   const parsed = loadConfig(path)
   assert.equal(parsed.webPort, 3080, 'an old key is ignored, not rejected')
+  assert.equal(parsed.gitProxy, null, 'a configuration written before gitProxy existed has no proxy')
   assert.equal('opencodeSession' in parsed, false, 'the retired key must not come back')
   assert.equal('profile' in parsed, false, 'the profile field no longer exists')
   const defaults = defaultConfig({ root: dir })
@@ -59,7 +112,12 @@ test('a configuration written for the retired plugin still loads', () => {
 test('a saved configuration loads back unchanged', () => {
   const dir = scratch()
   const path = join(dir, 'dsh-upgrade.json')
-  const config = defaultConfig({ root: dir, upstream: 'https://example.invalid/repo.git', manualBuild: true })
+  const config = defaultConfig({
+    root: dir,
+    upstream: 'https://example.invalid/repo.git',
+    manualBuild: true,
+    gitProxy: 'http://127.0.0.1:7897',
+  })
   saveConfig(path, config)
   const loaded = loadConfig(path)
   assert.deepEqual(loaded, config)

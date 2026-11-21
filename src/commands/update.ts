@@ -18,6 +18,7 @@ import { join } from 'node:path'
 import { loadConfig, resolveConfigPath, type Config } from '../engine/config.ts'
 import { guiInfo, guiQuestion, hasDisplay } from '../engine/dialog.ts'
 import { cliEntryPath } from '../engine/entry.ts'
+import { gitProxyHint } from '../engine/git.ts'
 import { lockHolder } from '../engine/lock.ts'
 import { readState, statePathOf, updateState, type SlotRecord } from '../engine/state.ts'
 import { switchToStagedSlot } from '../engine/switch.ts'
@@ -229,22 +230,40 @@ function inspect(config: Config, configPath: string, flags: UpdateFlags, options
   }
 
   if (inspection.fetchError !== undefined) {
-    // The launcher has no proxy environment: a failed fetch still has a useful local answer,
-    // but it must never be reported as "up to date".
+    // The launcher has no proxy environment of its own; `gitProxy` is the configured fallback
+    // for exactly that case. A failed fetch still has a useful local answer, but it must never
+    // be reported as "up to date".
     const local = inspectUpstream(config, false)
     updateState(statePath, current => ({
       ...current,
       lastCheck: now,
-      lastError: `fetch failed: ${inspection.fetchError}`,
+      lastError: `fetch failed: ${inspection.fetchError}${gitProxyHint(config.gitProxy)}`,
     }))
+    // A stage that already holds the lock is the conclusion the click needs. Reporting the
+    // transient fetch failure instead made a running preparation look like a dead button.
+    const lockPath = join(config.root, 'state', 'layout.lock')
+    const holder = lockHolder(lockPath)
+    if (holder !== undefined) {
+      return conclude(options, 0, 'preparing', {
+        // The holder's tag is not observable from the lock file, so `tag` stays empty and the
+        // newest local tag is reported separately as an unverified hint.
+        tag: null,
+        latest: local.latest ?? null,
+        pid: holder.pid,
+        unverified: true,
+        error: inspection.fetchError,
+        ...config.gitProxy === null ? {} : { proxy: true },
+      }, `preparation already running (pid ${holder.pid}; see ${lockPath}); the fetch failed, so the tag list is unverified${gitProxyHint(config.gitProxy)}`)
+    }
     const seen = local.newer ? `newer ${local.latest ?? '(none)'}` : local.latest ?? local.current ?? '(none)'
-    const message = `cannot reach ${config.upstream}; local tags show ${seen} (unverified)`
+    const message = `cannot reach ${config.upstream}${gitProxyHint(config.gitProxy)}; local tags show ${seen} (unverified)`
     return conclude(options, 4, 'check-failed', {
       error: inspection.fetchError,
       upstream: config.upstream,
       latest: local.latest ?? null,
       current: local.current ?? null,
       unverified: true,
+      ...config.gitProxy === null ? {} : { proxy: true },
     }, `dsh-upgrade update: ${message}`)
   }
 

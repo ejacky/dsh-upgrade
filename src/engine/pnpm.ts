@@ -30,14 +30,21 @@ export interface PnpmInvocation {
 /**
  * Resolve how to run pnpm.
  *
- * Order: the explicit override, corepack's JavaScript entry beside the running Node, then the
- * platform's `pnpm` shim through a shell (the least predictable case, kept last).
+ * Order: the explicit override, corepack's JavaScript entry beside the running Node (or in the
+ * distribution's `lib/node_modules`, which is where a `/usr/bin/node` install keeps it), then the
+ * platform's `pnpm` shim through `PATH` (the least predictable case, kept last).
  */
 export function pnpmInvocation(): PnpmInvocation {
   const override = process.env['DSH_UPGRADE_PNPM_JS']
   if (override !== undefined && override !== '') return { file: process.execPath, prefixArgs: [override] }
-  const corepack = join(dirname(process.execPath), 'node_modules', 'corepack', 'dist', 'pnpm.js')
-  if (existsSync(corepack)) return { file: process.execPath, prefixArgs: [corepack] }
+  const nodeDirectory = dirname(process.execPath)
+  const corepackFiles = [
+    join(nodeDirectory, 'node_modules', 'corepack', 'dist', 'pnpm.js'),
+    join(nodeDirectory, '..', 'lib', 'node_modules', 'corepack', 'dist', 'pnpm.js'),
+    join(nodeDirectory, '..', 'libexec', 'node_modules', 'corepack', 'dist', 'pnpm.js'),
+  ]
+  const corepack = corepackFiles.find(candidate => existsSync(candidate))
+  if (corepack !== undefined) return { file: process.execPath, prefixArgs: [corepack] }
   // Windows only has the `.cmd` wrapper; POSIX installs a real executable, and spawning it
   // directly keeps quoting out of the picture.
   return { file: pnpmShim(), prefixArgs: [] }
@@ -69,7 +76,7 @@ export async function install(_config: Config, slotDirectory: string, logPath: s
     cwd: slotDirectory,
     logPath,
     timeoutMs: INSTALL_TIMEOUT_MS,
-    env: { CI: '1' },
+    env: { CI: '1', COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' },
     ...pnpm.file.endsWith('.cmd') ? { shell: true } : {},
   })
   const first = await invoke()
@@ -96,7 +103,12 @@ export async function build(config: Config, slotDirectory: string, logPath: stri
     cwd: slotDirectory,
     logPath,
     timeoutMs: BUILD_TIMEOUT_MS,
-    env: { DSH_GATE_CONCURRENCY: String(config.buildGateConcurrency) },
+    env: {
+      DSH_GATE_CONCURRENCY: String(config.buildGateConcurrency),
+      // Corepack would otherwise ask before downloading the version pin; no unattended run can
+      // answer that prompt.
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+    },
     ...pnpm.file.endsWith('.cmd') ? { shell: true } : {},
   })
 }

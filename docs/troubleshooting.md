@@ -69,9 +69,19 @@ into a closed terminal looks identical to a dead button).
 one of zenity, kdialog, yad, or xmessage. With none installed the click exits `3` with a sentence
 on stderr, which a launcher discards: install one, or run `dsh-upgrade update` in a terminal.
 
-Two conclusions have deliberate answers. `preparation already running` means a `stage` holds
-`state/layout.lock`; wait, or watch `logs/stage-<tag>.log`. `cannot reach <upstream> ... (unverified)`
-means the fetch failed; a launcher has no proxy variables, so run `check` from a shell that does.
+Two conclusions have deliberate answers. `preparation already running` means a `stage` (or
+another layout action, such as `apply` or `rollback`) holds `state/layout.lock`; wait, and watch
+`logs/stage-<tag>.log` when it is a stage. `cannot reach <upstream> ... (unverified)` means the
+fetch failed. A launcher does not inherit variables exported in an interactive shell, so set
+`gitProxy` in `dsh-upgrade.json` (for example `http://127.0.0.1:7897`) and the launcher, `check`,
+and the watcher will use it. A shell's `https_proxy` only helps while `gitProxy` is unset: a
+configured `gitProxy` removes inherited proxy variables from git. The failure is recorded in
+`state/lastError` with `(gitProxy is configured; ...)` whenever a proxy is configured.
+`Could not resolve host` can name either host: if it is the proxy host, the proxy name does not
+resolve; if it is the upstream host, git bypassed the proxy (check `status --json`'s `configPath`
+and that this build is running). `gitProxy` covers git only: when a launcher-spawned `stage`
+fails in `pnpm install`, give that stage a shell with `http_proxy`/`https_proxy` (or configure
+pnpm itself).
 
 ## The tray does not appear
 
@@ -100,9 +110,12 @@ The tray companion is Windows-only; on Linux `tray` exits `3` and points at `sho
   the default name, `~/.config/systemd/user/DshUpstreamUpgrade.{service,timer}` — and enables the
   timer. `systemctl --user status DshUpstreamUpgrade.timer` and
   `journalctl --user -u DshUpstreamUpgrade.service` are the two places to look.
-- If the service sits in `activating` for minutes, its `git fetch` cannot reach GitHub: the user
-  manager has no proxy. Re-run `task install` from a shell that exports `http_proxy`/`https_proxy`
-  (the unit pins them), or `systemctl --user import-environment http_proxy https_proxy`. A fetch
+- If the service sits in `activating` for minutes, its `git fetch` cannot reach GitHub. The
+  cheapest fix is `gitProxy` in `dsh-upgrade.json`: the unit's `--config` reads that file at run
+  time, so no reinstall and no `import-environment` is needed. Otherwise re-run `task install`
+  from a shell that exports `http_proxy`/`https_proxy` (the unit pins them; a no-proxy shell also
+  drops the proxy pnpm was using), or
+  `systemctl --user import-environment http_proxy https_proxy`. A fetch
   that stalls still fails after ten minutes (`DSH_UPGRADE_GIT_TIMEOUT_MS` overrides the bound).
 - A systemd user timer stops when the last session ends. `loginctl enable-linger "$USER"` keeps
   it running while logged out; `task status` reports the state it finds.

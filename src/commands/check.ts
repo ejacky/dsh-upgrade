@@ -9,6 +9,7 @@
  */
 import { existsSync } from 'node:fs'
 import { loadConfig, resolveConfigPath } from '../engine/config.ts'
+import { gitProxyHint } from '../engine/git.ts'
 import { statePathOf, updateState } from '../engine/state.ts'
 import { inspectUpstream } from '../engine/upstream.ts'
 import type { RunOptions } from '../cli.ts'
@@ -71,7 +72,7 @@ export function runCheck(args: readonly string[], options: RunOptions): number {
   updateState(statePath, state => ({
     ...state,
     lastCheck: now,
-    lastError: fetchError === undefined ? null : `fetch failed: ${fetchError}`,
+    lastError: fetchError === undefined ? null : `fetch failed: ${fetchError}${gitProxyHint(config.gitProxy)}`,
   }))
 
   if (options.json) {
@@ -83,9 +84,10 @@ export function runCheck(args: readonly string[], options: RunOptions): number {
       candidate: fetchError === undefined && newer ? latest ?? null : null,
       tags,
       ...fetchError === undefined ? {} : { error: fetchError },
+      ...fetchError === undefined || config.gitProxy === null ? {} : { proxy: true },
     })}\n`)
   } else if (fetchError !== undefined) {
-    process.stderr.write(`dsh-upgrade check: could not fetch ${config.upstream}\n  ${fetchError}\n`)
+    process.stderr.write(`dsh-upgrade check: could not fetch ${config.upstream}${gitProxyHint(config.gitProxy)}\n  ${fetchError}\n`)
     process.stdout.write(`  local newest ${latest ?? '(none)'}  current ${current ?? '(none)'}\n`)
   } else {
     const verdict = latest === undefined

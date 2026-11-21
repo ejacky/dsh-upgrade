@@ -155,6 +155,29 @@ test('a failed fetch is reported as unverified, never as up to date', async () =
   assert.equal(/up to date/i.test(`${result.stdout}${result.stderr}`), false, 'a failed fetch is never "up to date"')
 })
 
+test('a failed fetch names the configured gitProxy in the state and the JSON', async () => {
+  const { root, statePath } = await fixture()
+  writeStateFile(statePath, 'dsh-v0.2.1-rc.2', null)
+  const configPath = join(root, 'dsh-upgrade.json')
+  const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>
+  writeFileSync(configPath, `${JSON.stringify({
+    ...config,
+    upstream: 'http://example.invalid/repo.git',
+    // Nothing listens here: the fetch must fail through the proxy, not fall back to a direct one.
+    gitProxy: 'http://127.0.0.1:1',
+  }, null, 2)}\n`, 'utf8')
+
+  const result = run(['update', '--json'], root, { DSH_UPGRADE_GIT_TIMEOUT_MS: '5000' })
+  assert.equal(result.status, 4, result.stderr)
+  const report = JSON.parse(result.stdout) as { ok: boolean, outcome: string, proxy?: boolean, unverified?: boolean }
+  assert.equal(report.ok, false)
+  assert.equal(report.outcome, 'check-failed')
+  assert.equal(report.proxy, true)
+  assert.equal(report.unverified, true)
+  const state = JSON.parse(readFileSync(statePath, 'utf8')) as { lastError: string | null }
+  assert.match(state.lastError ?? '', /gitProxy is configured/)
+})
+
 test('update does not start a second preparation while one holds the layout lock', async () => {
   const { root, statePath } = await fixture()
   writeStateFile(statePath, 'dsh-v0.2.1-rc.2', null)
@@ -165,6 +188,31 @@ test('update does not start a second preparation while one holds the layout lock
   const report = JSON.parse(result.stdout) as { outcome: string, tag: string, pid: number }
   assert.equal(report.outcome, 'preparing')
   assert.equal(report.pid, process.pid)
+  assert.equal(existsSync(join(root, 'logs', 'stage-dsh-v0.2.1-rc.3.log')), false, 'no second stage is spawned')
+})
+
+test('a failed fetch is reported as the running preparation, not as a dead click', async () => {
+  const { root, statePath } = await fixture()
+  writeStateFile(statePath, 'dsh-v0.2.1-rc.2', null)
+  // The fetch still runs: "already up to date" must never come from a stale local list. When it
+  // fails and a stage holds the lock, the running preparation is the answer the click needs.
+  const configPath = join(root, 'dsh-upgrade.json')
+  const config = JSON.parse(readFileSync(configPath, 'utf8')) as { upstream: string }
+  config.upstream = join(root, 'missing-upstream')
+  writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8')
+  mkdirSync(join(root, 'state'), { recursive: true })
+  writeFileSync(join(root, 'state', 'layout.lock'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), 'utf8')
+
+  const result = run(['update', '--json'], root)
+  assert.equal(result.status, 0, result.stderr)
+  const report = JSON.parse(result.stdout) as { outcome: string, tag: string | null, latest: string | null, pid: number, unverified: boolean }
+  assert.equal(report.outcome, 'preparing')
+  assert.equal(report.tag, null, 'the lock file does not say which tag it is preparing')
+  assert.equal(report.latest, 'dsh-v0.2.1-rc.3')
+  assert.equal(report.pid, process.pid)
+  assert.equal(report.unverified, true)
+  const state = JSON.parse(readFileSync(statePath, 'utf8')) as { lastError: string | null }
+  assert.match(state.lastError ?? '', /^fetch failed:/, 'the failure is still recorded, not hidden')
   assert.equal(existsSync(join(root, 'logs', 'stage-dsh-v0.2.1-rc.3.log')), false, 'no second stage is spawned')
 })
 

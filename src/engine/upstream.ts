@@ -59,7 +59,7 @@ export function inspectUpstream(config: Config, fetch: boolean): UpstreamInspect
     return { current: undefined, latest: undefined, newer: false, tags: [], fetchError: undefined, hasRepo: false }
   }
   const state = readState(statePathOf(config))
-  const fetched = fetch ? fetchTags(repo, config.upstream) : { ok: true, stdout: '', stderr: '' }
+  const fetched = fetch ? fetchTags(repo, config.upstream, config.gitProxy) : { ok: true, stdout: '', stderr: '' }
   const tags = listTags(repo, config.tagPattern)
   const active = activeSlot(config)
   const current = state.deployed?.tag ?? (active === undefined ? undefined : tagAtHead(slotPath(config, active)))

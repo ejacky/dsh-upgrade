@@ -10,12 +10,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-
-const repoRoot = join(import.meta.dirname, '..')
-const cliPath = join(repoRoot, 'src', 'cli.ts')
+import { cliPath, proxyFreeEnv, runAsync } from './helpers/cli.ts'
 
 /** Run the CLI with extra environment. */
 function run(args: readonly string[], cwd: string, env: Record<string, string> = {}): { status: number, stdout: string, stderr: string } {
@@ -116,6 +115,52 @@ test('stage clones the first slot, builds, smokes, and records it as staged', as
   const again = run(['stage', '--json'], root, { DSH_UPGRADE_PNPM_JS: fakePnpm })
   assert.equal(again.status, 0, again.stderr)
   assert.equal((JSON.parse(again.stdout) as { alreadyPrepared: boolean }).alreadyPrepared, true)
+})
+
+test('stage asks the remote for tags through the configured gitProxy', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-upgrade-stage-proxy-'))
+  const received: string[] = []
+  const proxy = createHttpServer((request, response) => {
+    received.push(request.url ?? '')
+    response.writeHead(502, { connection: 'close' })
+    response.end('proxy refused\n')
+  })
+  await new Promise<void>(resolve => { proxy.listen(0, '127.0.0.1', resolve) })
+  const address = proxy.address()
+  assert.ok(typeof address === 'object' && address !== null, 'the proxy must report its port')
+  t.after(async () => {
+    proxy.closeAllConnections()
+    await new Promise<void>(resolve => { proxy.close(() => resolve()) })
+  })
+
+  const webPort = await freePort()
+  let smokePort = await freePort()
+  while (smokePort === webPort) smokePort = await freePort()
+  writeFileSync(join(root, 'dsh-upgrade.json'), `${JSON.stringify({
+    schema: 1,
+    root,
+    upstream: 'http://example.invalid/repo.git',
+    gitProxy: `http://127.0.0.1:${address.port}`,
+    tagPattern: 'dsh-v*',
+    webPort,
+    smokePort,
+  }, null, 2)}\n`, 'utf8')
+
+  // No slot exists, so stage must ask the remote for tags; that request has to use the proxy.
+  const result = await runAsync(['stage', '--json'], root, proxyFreeEnv({ DSH_UPGRADE_GIT_TIMEOUT_MS: '15000' }))
+  assert.ok(
+    received.some(url => url === 'http://example.invalid/repo.git/info/refs?service=git-upload-pack'),
+    `ls-remote must reach the proxy, received: ${received.join(' | ')}`,
+  )
+  assert.equal(result.status, 4, result.stderr)
+  const report = JSON.parse(result.stdout) as { ok: boolean, error: string }
+  assert.equal(report.ok, false)
+  assert.match(report.error, /git ls-remote failed/)
+  assert.match(report.error, /gitProxy is configured/)
+  assert.doesNotMatch(report.error, /no tag matching/, 'a failed listing is not "no tags upstream"')
+  assert.equal(existsSync(join(root, 'dsh-slots', 'a')), false, 'a failed listing must not create a slot')
+  const state = JSON.parse(readFileSync(join(root, 'state', 'upgrade-state.json'), 'utf8')) as { lastError: string | null }
+  assert.match(state.lastError ?? '', /git ls-remote failed/)
 })
 
 test('a failing build records the error and stages nothing', async () => {

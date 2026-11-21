@@ -12,7 +12,7 @@ import { join, resolve, sep } from 'node:path'
 import { loadConfig, resolveConfigPath, type Config } from '../engine/config.ts'
 import { describeLink } from '../engine/link.ts'
 import { portFree } from '../engine/host.ts'
-import { fetchTags, listTags, lsRemoteTags, tagsAtHead } from '../engine/git.ts'
+import { fetchTags, gitProxyHint, listTags, lsRemoteTags, tagsAtHead } from '../engine/git.ts'
 import { acquireLock } from '../engine/lock.ts'
 import { applyPatches } from '../engine/patches.ts'
 import { build, install } from '../engine/pnpm.ts'
@@ -101,6 +101,23 @@ export const BUILD_REQUEST_FILENAME = 'build-request.json'
 interface BuildRequest {
   readonly tag: string
   readonly slot: SlotName
+}
+
+/**
+ * Explain a failed pnpm step, naming the missing executable when that is the cause.
+ *
+ * `-1` with `ENOENT` in the tail is not a package-manager failure: nothing was executed. Saying
+ * "spawn pnpm ENOENT" leaves the operator to guess where it was looked for.
+ * @param step - the pnpm subcommand that failed.
+ * @param result - the process result.
+ * @returns one actionable sentence.
+ */
+function describePnpmFailure(step: string, result: { readonly code: number, readonly tail: readonly string[] }): string {
+  const tail = result.tail.slice(-8).join(' | ')
+  if (result.code === -1 && /ENOENT/.test(tail)) {
+    return 'pnpm was not found (PATH has no pnpm and corepack is absent); install pnpm or set DSH_UPGRADE_PNPM_JS, then run "dsh-upgrade stage" again'
+  }
+  return `pnpm ${step} failed (${result.code}): ${tail}`
 }
 
 /**
@@ -237,8 +254,8 @@ export async function runStage(args: readonly string[], options: RunOptions): Pr
     if (flags.fetch) {
       const repo = slotExists(config, active === undefined ? 'a' : active) ? slotPath(config, active === undefined ? 'a' : active) : undefined
       if (repo !== undefined) {
-        const fetched = fetchTags(repo, config.upstream)
-        if (!fetched.ok) return fail(4, `git fetch failed: ${fetched.stderr.trim()}`)
+        const fetched = fetchTags(repo, config.upstream, config.gitProxy)
+        if (!fetched.ok) return fail(4, `git fetch failed: ${fetched.stderr.trim()}${gitProxyHint(config.gitProxy)}`)
       }
     }
     // With a local slot the tags are already fetched; without one, ask the remote directly.
@@ -246,7 +263,17 @@ export async function runStage(args: readonly string[], options: RunOptions): Pr
       : slotExists(config, 'a') ? slotPath(config, 'a')
       : slotExists(config, 'b') ? slotPath(config, 'b')
       : undefined
-    const tags = localRepo === undefined ? lsRemoteTags(config.upstream, config.root) : listTags(localRepo, config.tagPattern)
+    let tags: readonly string[]
+    if (localRepo === undefined) {
+      const remote = lsRemoteTags(config.upstream, config.root, config.gitProxy)
+      if (remote.error !== undefined) {
+        const detail = remote.error === '' ? '' : `: ${remote.error}`
+        return fail(4, `git ls-remote failed${detail}${gitProxyHint(config.gitProxy)}`)
+      }
+      tags = remote.tags
+    } else {
+      tags = listTags(localRepo, config.tagPattern)
+    }
     const target = flags.tag ?? newestTag(tags, config.tagPattern)?.tag
     if (target === undefined) return fail(4, `no tag matching ${config.tagPattern} in ${config.slotsRoot}`)
     if (flags.tag !== undefined) {
@@ -289,7 +316,7 @@ export async function runStage(args: readonly string[], options: RunOptions): Pr
       progress('installing dependencies')
       const installed = await install(config, directory, join(config.root, 'logs', `stage-${target}.log`), progress)
       if (installed.timedOut) return fail(4, 'pnpm install timed out')
-      if (installed.code !== 0) return fail(4, `pnpm install failed (${installed.code}): ${installed.tail.slice(-8).join(' | ')}`)
+      if (installed.code !== 0) return fail(4, describePnpmFailure('install', installed))
     }
 
     if (!flags.skipBuild) {
@@ -304,7 +331,7 @@ export async function runStage(args: readonly string[], options: RunOptions): Pr
       progress('building')
       const built = await build(config, directory, join(config.root, 'logs', `stage-${target}.log`))
       if (built.timedOut) return fail(4, 'pnpm run build timed out')
-      if (built.code !== 0) return fail(4, `pnpm run build failed (${built.code}): ${built.tail.slice(-8).join(' | ')}`)
+      if (built.code !== 0) return fail(4, describePnpmFailure('run build', built))
     }
 
     progress('smoke testing')
