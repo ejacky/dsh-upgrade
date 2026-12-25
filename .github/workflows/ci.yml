@@ -28,3 +28,55 @@ jobs:
 
       - name: Test
         run: npm test
+
+  # Closing is the one part of "done" GitHub gets wrong for this repository. It closes an
+  # issue as soon as a commit carrying one of its closing keywords ("Closes #12") reaches the
+  # default branch - before the checks have run - so a red push leaves a task that is not
+  # finished marked as finished. This job is the moment it is actually true: after both the
+  # Windows and Linux tests are green. The marker is "Done #N", never a GitHub closing keyword.
+  close-issues:
+    name: Close the issues this push finishes
+    needs: [test]
+    if: github.ref == 'refs/heads/main' && needs.test.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: close what the commit messages say they close
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # "Done #N" is the only accepted marker. Bare "#N" and "Refs #N" are mentions of
+          # work that is not finished; GitHub's closing keywords never reach this job because
+          # GitHub would already have closed the issue on push.
+          numbers="$(
+            jq -r '.commits[]?.message' "$GITHUB_EVENT_PATH" |
+              grep -oiE '\bdone\b[[:space:]]*:?[[:space:]]*#[0-9]+' |
+              grep -oE '[0-9]+$' | sort -un || true
+          )"
+          if [ -z "$numbers" ]; then
+            echo "no Done #N marker in this push; nothing to close"
+            exit 0
+          fi
+          echo "Done markers: $numbers"
+
+          for number in $numbers; do
+            if ! resource="$(gh api "repos/$REPO/issues/$number" \
+                 --jq '.state + " " + (if .pull_request then "pull request" else "issue" end)' 2>/dev/null)"; then
+              echo "#$number does not exist in $REPO; skipping"
+              continue
+            fi
+            if [ "$resource" != "open issue" ]; then
+              echo "#$number is $resource; skipping"
+              continue
+            fi
+            gh issue close "$number" --repo "$REPO" --reason completed \
+              --comment "Windows 与 Linux 的测试都通过（提交 \`$HEAD_SHA\`，[CI 运行]($RUN_URL)），按提交信息里的 \`Done #$number\` 标记自动关闭。"
+            echo "#$number closed"
+          done

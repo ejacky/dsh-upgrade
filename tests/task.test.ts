@@ -146,7 +146,7 @@ test('one watcher pass stages nothing when the deployed version is the newest', 
     history: [],
   }, null, 2)}\n`, 'utf8')
 
-  const pass = run(['task', 'run', '--json'], root)
+  const pass = run(['task', 'run', '--json'], root, { TZ: 'Asia/Shanghai' })
   assert.equal(pass.status, 0, pass.stderr)
   const report = JSON.parse(pass.stdout) as { ok: boolean, action: string, current: string }
   assert.equal(report.ok, true)
@@ -154,7 +154,7 @@ test('one watcher pass stages nothing when the deployed version is the newest', 
   assert.equal(report.current, 'dsh-v0.2.1-rc.3')
 
   const log = readFileSync(join(root, 'logs', 'watch.log'), 'utf8')
-  assert.match(log, /no newer version \(current dsh-v0\.2\.1-rc\.3\)/)
+  assert.match(log, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+08:00 no newer version \(current dsh-v0\.2\.1-rc\.3\)$/m)
 })
 
 test('one watcher pass reports a stage that could not finish', async () => {

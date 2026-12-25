@@ -161,10 +161,13 @@ when a newer tag exists. It never applies.
   proxy variables (`http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`, upper or lower case), so
   `git fetch` behaves the way it did in that shell; with no proxy set, `install` prints a warning
   because the user manager does not have one either.
-- Both platforms write `logs/watch.log`, one line per pass.
+- Both platforms write `logs/watch.log`, one line per pass; each line starts with the pass
+  instant in local time with its numeric UTC offset (e.g. `2026-12-25T11:14:34.615+08:00`).
 
 ### `log [--tail <n>] [--file <name|path>] [--list]`
 Prints the tail of a log file (default: the newest, 40 lines) or lists what exists.
+`--list` shows modification times in local time with their numeric UTC offset; its `--json`
+payload keeps `modified` as UTC ISO 8601 (`Z`), as do the timestamps in the state file.
 
 ### `version`
 Prints the tool version; `--version` does the same.

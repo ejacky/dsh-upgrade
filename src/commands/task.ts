@@ -20,6 +20,7 @@ import { loadConfig, resolveConfigPath, type Config } from '../engine/config.ts'
 import { cliEntryPath } from '../engine/entry.ts'
 import { IS_WINDOWS, systemdUserDirectory } from '../engine/host.ts'
 import { readState, statePathOf } from '../engine/state.ts'
+import { formatLocalIso } from '../engine/time.ts'
 
 /** Exit codes; see `src/cli.ts` for the contract. */
 const EXIT = { ok: 0, usage: 2, manual: 3, probe: 4 } as const
@@ -402,7 +403,7 @@ function runOnce(config: Config, configPath: string, paths: TaskPaths, options: 
   const base = [paths.cli, '--config', configPath]
   const log = (line: string): void => {
     mkdirSync(join(config.root, 'logs'), { recursive: true })
-    appendFileSync(paths.log, `${new Date().toISOString()} ${line}\n`, 'utf8')
+    appendFileSync(paths.log, `${formatLocalIso()} ${line}\n`, 'utf8')
   }
   const check = spawnSync(node, [...base, 'check', '--json'], { encoding: 'utf8', windowsHide: true })
   const checkReport = parseTrailingJson(check.stdout)

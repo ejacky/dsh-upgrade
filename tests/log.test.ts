@@ -72,6 +72,8 @@ test('log --list reports the files newest first', () => {
   const text = run(['log', '--list'], root)
   assert.equal(text.status, 0)
   assert.match(text.stdout, /watch\.log/)
+  assert.match(text.stdout, /^\s+\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d\s+19 B\s+watch\.log$/m)
+  assert.match(report.files[0]?.modified ?? '', /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/)
 })
 
 test('log reports the failures a person can act on', () => {

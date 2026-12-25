@@ -12,6 +12,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { RunOptions } from '../cli.ts'
 import { loadConfig, resolveConfigPath, type Config } from '../engine/config.ts'
+import { formatLocalIso } from '../engine/time.ts'
 
 /** Exit codes; see `src/cli.ts` for the contract. */
 const EXIT = { ok: 0, usage: 2, probe: 4 } as const
@@ -143,7 +144,7 @@ export function runLog(args: readonly string[], options: RunOptions): number {
       process.stdout.write('dsh-upgrade log --list\n')
       for (const file of files) {
         const size = file.bytes >= 1024 ? `${Math.round(file.bytes / 1024)} KB` : `${file.bytes} B`
-        process.stdout.write(`  ${file.modified.slice(0, 19).replace('T', ' ')}  ${size.padStart(8)}  ${file.name}\n`)
+        process.stdout.write(`  ${formatLocalIso(new Date(file.modified))}  ${size.padStart(8)}  ${file.name}\n`)
       }
       return EXIT.ok
     }

@@ -84,3 +84,79 @@ jobs:
             dist/*.tar.gz
             dist/SHA256SUMS-linux.txt
           generate_release_notes: true
+
+  # The release record: after both archives are published, put the issues finished in this
+  # release (the same "Done #N" markers close-issues honours) into a milestone named for the
+  # tag. A job-level permission narrows the workflow's write scope to issues.
+  mark-release:
+    name: Put this release's issues in its milestone
+    needs: [zip, tarball]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # git describe reads the tags; a depth-1 clone has none of them.
+          fetch-depth: 0
+
+      - name: fill the milestone
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          if previous="$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null)"; then
+            range="${previous}..${TAG}"
+          else
+            previous=""
+            range="${TAG}"
+          fi
+          echo "release ${TAG}: issues from ${previous:-the first commit}..${TAG}"
+
+          numbers="$(
+            git log --format='%B' "$range" |
+              grep -oiE '\bdone\b[[:space:]]*:?[[:space:]]*#[0-9]+' |
+              grep -oE '[0-9]+$' | sort -un || true
+          )"
+          if [ -z "$numbers" ]; then
+            echo "no Done #N marker in this release; nothing to record"
+            exit 0
+          fi
+
+          # Reuse a milestone of the same name, open or closed; create it only when absent.
+          milestone="$(gh api "repos/$REPO/milestones?state=all&per_page=100" \
+            --jq ".[] | select(.title == \"$TAG\") | .number" || true)"
+          if [ -z "$milestone" ]; then
+            milestone="$(gh api "repos/$REPO/milestones" --method POST \
+              -f title="$TAG" --jq .number)"
+            echo "created the milestone $TAG (#$milestone)"
+          else
+            echo "the milestone $TAG already exists (#$milestone)"
+          fi
+
+          for number in $numbers; do
+            resource="$(gh api "repos/$REPO/issues/$number" \
+              --jq '"\(.state) \(.milestone.number // 0) \(.pull_request != null)"' 2>/dev/null)" ||
+              { echo "#$number does not exist; skipping"; continue; }
+            read -r state current is_pull_request <<< "$resource"
+            if [ "$is_pull_request" = "true" ]; then
+              echo "#$number is a pull request; skipping"
+              continue
+            fi
+            if [ "$state" != "closed" ]; then
+              echo "#$number is $state; skipping"
+              continue
+            fi
+            if [ "$current" != "0" ]; then
+              echo "#$number already has milestone $current; skipping"
+              continue
+            fi
+            gh api "repos/$REPO/issues/$number" --method PATCH \
+              -F milestone="$milestone" > /dev/null
+            echo "#$number -> $TAG"
+          done
