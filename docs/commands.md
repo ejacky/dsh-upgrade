@@ -130,7 +130,8 @@ fails.
 
 ### `shortcuts [--install|--remove]`
 Launchers for start/stop and update. On Windows they are hidden `wscript` wrappers written as
-UTF-16LE so non-ASCII paths survive (the `.cmd` copies stay ASCII) plus desktop `.lnk` files; on
+UTF-16LE so non-ASCII paths survive (the `.cmd` copies stay ASCII) plus desktop `.lnk` files
+carrying the DSH `.ico` icon (copied to `bin\dsh-upgrade.ico`) and a description; on
 Linux they are `.desktop` entries in `$XDG_DATA_HOME/applications` (default
 `~/.local/share/applications`) with `Icon=` names backed by SVGs installed under
 `$XDG_DATA_HOME/icons/hicolor/scalable/apps`. The start/stop entry runs `toggle` without

@@ -361,6 +361,7 @@ function windowsShortcuts(config: Config, remove: boolean, options: RunOptions):
   const bin = join(config.root, 'bin')
   mkdirSync(bin, { recursive: true })
   const desktop = shortcutDirectory()
+  const iconPath = join(bin, 'dsh-upgrade.ico')
 
   if (remove) {
     for (const launcher of LAUNCHERS) {
@@ -368,6 +369,7 @@ function windowsShortcuts(config: Config, remove: boolean, options: RunOptions):
       rmSync(join(bin, `${launcher.name}.vbs`), { force: true })
       rmSync(join(desktop, `${launcher.name}.lnk`), { force: true })
     }
+    rmSync(iconPath, { force: true })
     rmSync(join(bin, 'create-shortcuts.ps1'), { force: true })
     process.stdout.write('removed launchers\n')
     return 0
@@ -375,23 +377,16 @@ function windowsShortcuts(config: Config, remove: boolean, options: RunOptions):
 
   const cli = cliEntryPath()
   const node = process.execPath
-  const script = [
-    '$ErrorActionPreference = "Stop"',
-    '$shell = New-Object -ComObject WScript.Shell',
-  ]
   for (const launcher of LAUNCHERS) {
     const files = launcherFiles(launcher, bin, cli, node)
     writeFileSync(join(bin, `${launcher.name}.cmd`), files.cmd, 'ascii')
     writeFileSync(join(bin, `${launcher.name}.vbs`), files.vbs, 'utf16le')
-    const link = join(desktop, `${launcher.name}.lnk`)
-    script.push(`$s = $shell.CreateShortcut("${link}")`)
-    script.push('$s.TargetPath = "C:\\Windows\\System32\\wscript.exe"')
-    script.push(`$s.Arguments = """${join(bin, `${launcher.name}.vbs`)}"""`)
-    script.push(`$s.WorkingDirectory = "${bin}"`)
-    script.push('$s.Save()')
   }
+  const iconAsset = join(options.toolRoot, 'assets', 'dsh-upgrade.ico')
+  const hasIcon = existsSync(iconAsset)
+  if (hasIcon) cpSync(iconAsset, iconPath)
   const scriptPath = join(bin, 'create-shortcuts.ps1')
-  writeFileSync(scriptPath, `${script.join('\n')}\n`, 'utf8')
+  writeFileSync(scriptPath, windowsShortcutScript(desktop, bin, hasIcon ? iconPath : undefined), 'utf8')
   const created = spawnSync('pwsh', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], { encoding: 'utf8' })
   if (created.status !== 0) {
     process.stderr.write(`dsh-upgrade shortcuts: could not create shortcuts: ${created.stderr}\n`)
@@ -406,6 +401,42 @@ function windowsShortcuts(config: Config, remove: boolean, options: RunOptions):
     ...LAUNCHERS.map(launcher => `  ${join(desktop, `${launcher.name}.lnk`)}`),
   ].join('\n') + '\n')
   return 0
+}
+
+/**
+ * PowerShell that (re)creates the Windows desktop shortcuts for every launcher.
+ *
+ * Each shortcut runs `wscript.exe` on the hidden wrapper in `<root>\bin`. The icon and
+ * description are written explicitly: an empty `IconLocation` leaves the taskbar pin without
+ * the DSH icon, and Explorer's pinned copy inherits whatever the desktop shortcut carries.
+ * @param desktop - directory receiving the `.lnk` files.
+ * @param bin - `<root>\bin`, holding the `.vbs` wrappers.
+ * @param iconPath - absolute `.ico` path to show on every shortcut, or `undefined` to keep
+ *   the target's default icon.
+ * @param launchers - launchers to create; defaults to {@link LAUNCHERS}.
+ * @returns the PowerShell source.
+ */
+export function windowsShortcutScript(
+  desktop: string,
+  bin: string,
+  iconPath: string | undefined,
+  launchers: readonly Launcher[] = LAUNCHERS,
+): string {
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    '$shell = New-Object -ComObject WScript.Shell',
+  ]
+  for (const launcher of launchers) {
+    const link = join(desktop, `${launcher.name}.lnk`)
+    script.push(`$s = $shell.CreateShortcut("${link}")`)
+    script.push('$s.TargetPath = "C:\\Windows\\System32\\wscript.exe"')
+    script.push(`$s.Arguments = """${join(bin, `${launcher.name}.vbs`)}"""`)
+    script.push(`$s.WorkingDirectory = "${bin}"`)
+    if (iconPath !== undefined) script.push(`$s.IconLocation = "${iconPath},0"`)
+    script.push(`$s.Description = "${launcher.title ?? launcher.name}"`)
+    script.push('$s.Save()')
+  }
+  return `${script.join('\n')}\n`
 }
 
 /**
@@ -452,7 +483,6 @@ function posixShortcuts(config: Config, remove: boolean, options: RunOptions): n
   ].join('\n') + '\n')
   return 0
 }
-
 
 
 

@@ -12,7 +12,7 @@ dsh-upgrade-<version>.zip
   .dsh-upgrade-release        version marker (proves this is an unpacked release)
   setup.cmd                   the one-shot installer
   src/                        the tool, run directly by Node 24 (no build step)
-  assets/                     the launcher icons (POSIX desktop entries)
+  assets/                     the launcher icons (a shared .ico for Windows shortcuts, SVGs for POSIX entries)
   engine-ps/tray.ps1          the tray companion
   patches/manifest.json       the patch catalog
   docs/                       the documents in this folder

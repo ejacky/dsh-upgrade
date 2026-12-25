@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
-import { LAUNCHERS, launcherFiles } from '../src/commands/power.ts'
+import { LAUNCHERS, launcherFiles, windowsShortcutScript } from '../src/commands/power.ts'
 import { cliEntryPath } from '../src/engine/entry.ts'
 import { skipUnlessWindows } from './helpers/platform.ts'
 
@@ -209,4 +209,19 @@ test('every desktop launcher runs the CLI entry', (context) => {
   }
   const tray = LAUNCHERS.find(launcher => launcher.name === 'dsh-upgrade-tray')
   assert.equal(tray?.wait, false, 'the tray outlives its launcher')
+})
+
+test('every Windows desktop shortcut carries the DSH icon and its description', () => {
+  const desktop = 'C:\\Users\\demo\\Desktop'
+  const bin = 'D:\\dsh root\\bin'
+  const icon = join(bin, 'dsh-upgrade.ico')
+  const script = windowsShortcutScript(desktop, bin, icon)
+  for (const launcher of LAUNCHERS) {
+    assert.ok(script.includes(`CreateShortcut("${join(desktop, `${launcher.name}.lnk`)}")`), `${launcher.name}.lnk must be created`)
+    assert.ok(script.includes(`$s.Arguments = """${join(bin, `${launcher.name}.vbs`)}"""`), `${launcher.name} must run its hidden wrapper`)
+    assert.ok(script.includes(`$s.IconLocation = "${icon},0"`), `${launcher.name}.lnk must carry the DSH icon`)
+    assert.ok(script.includes(`$s.Description = "${launcher.title ?? launcher.name}"`), `${launcher.name}.lnk must carry a description`)
+  }
+  const bare = windowsShortcutScript(desktop, bin, undefined)
+  assert.equal(bare.includes('IconLocation'), false, 'no icon line when there is no icon asset')
 })

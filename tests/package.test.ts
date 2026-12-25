@@ -36,6 +36,7 @@ test('the archive would carry every runtime directory and nothing else', () => {
     ? [
       'src/cli.ts',
       'engine-ps/tray.ps1',
+      'assets/dsh-upgrade.ico',
       'patches/manifest.json',
       'setup.cmd',
       'package.json',

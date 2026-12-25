@@ -40,7 +40,7 @@ const FILES = [
 const REQUIRED = [
   'src/cli.ts',
   'patches/manifest.json',
-  ...IS_WINDOWS ? ['engine-ps/tray.ps1', 'setup.cmd'] : ['setup.sh'],
+  ...IS_WINDOWS ? ['engine-ps/tray.ps1', 'setup.cmd', 'assets/dsh-upgrade.ico'] : ['setup.sh'],
   'assets/dsh-upgrade-start.svg',
 ]
 
