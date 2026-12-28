@@ -11,7 +11,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { portFree } from '../src/engine/host.ts'
-import { stopPort } from './helpers/platform.ts'
+import { skipUnlessPosix, stopPort } from './helpers/platform.ts'
 
 const repoRoot = join(import.meta.dirname, '..')
 const cliPath = join(repoRoot, 'src', 'cli.ts')
@@ -225,7 +225,8 @@ test('start brings the serving slot up and stop frees the port', async () => {
   assert.equal(run(['toggle', '--yes', '--json'], root, env).status, 0)
 })
 
-test('toggle refuses to stop without consent when there is no terminal', async () => {
+test('toggle refuses to stop without consent when there is no terminal', async (t) => {
+  if (skipUnlessPosix(t, 'Windows has a native PowerShell Yes/No dialog instead of DISPLAY')) return
   const { root, fakePnpm, webPort } = await fixture()
   // No display: the toggle either asks on the terminal or refuses; it must not open a dialog.
   const env = { DSH_UPGRADE_PNPM_JS: fakePnpm, DSH_UPGRADE_START_TIMEOUT_MS: '8000', DISPLAY: '', WAYLAND_DISPLAY: '' }

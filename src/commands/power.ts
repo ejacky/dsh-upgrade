@@ -37,7 +37,7 @@ function unidentifiedListener(port: number): string {
  * @returns the exit code (3: a person must install one or pass `--yes`).
  */
 function noDialog(options: RunOptions): number {
-  const message = 'no dialog tool found (install zenity, kdialog, yad, or xmessage), or pass --yes'
+  const message = 'no dialog tool found (Windows needs PowerShell; Linux needs zenity, kdialog, yad, or xmessage), or pass --yes'
   if (options.json) process.stdout.write(`${JSON.stringify({ ok: false, error: message, nextAction: 'human' })}\n`)
   else process.stderr.write(`dsh-upgrade toggle: ${message}\n`)
   return 3
@@ -227,7 +227,7 @@ export interface Launcher {
 
 /** The launchers `shortcuts` installs. */
 export const LAUNCHERS: readonly Launcher[] = [
-  { name: 'dsh-upgrade-start', title: 'DeepSeek Harness: start or stop', command: 'toggle --yes', wait: true },
+  { name: 'dsh-upgrade-start', title: 'DeepSeek Harness: start or stop', command: 'toggle', wait: true },
   { name: 'dsh-upgrade-update', title: 'DeepSeek Harness: update', command: 'apply --wait', wait: true },
   { name: 'dsh-upgrade-tray', title: 'DeepSeek Harness: tray', command: 'tray', wait: false },
 ]
@@ -483,6 +483,5 @@ function posixShortcuts(config: Config, remove: boolean, options: RunOptions): n
   ].join('\n') + '\n')
   return 0
 }
-
 
 

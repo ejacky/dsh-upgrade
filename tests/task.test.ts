@@ -224,4 +224,7 @@ test('every Windows desktop shortcut carries the DSH icon and its description', 
   }
   const bare = windowsShortcutScript(desktop, bin, undefined)
   assert.equal(bare.includes('IconLocation'), false, 'no icon line when there is no icon asset')
+  const start = LAUNCHERS.find(launcher => launcher.name === 'dsh-upgrade-start')
+  assert.equal(start?.command, 'toggle', 'the Windows start/stop launcher must ask before acting')
+  assert.equal(start?.command.includes('--yes'), false, 'a launcher must not pre-answer its own confirmation')
 })

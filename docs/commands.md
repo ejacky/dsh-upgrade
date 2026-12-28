@@ -129,8 +129,9 @@ under the layout lock. `--json` is the same object `apply --wait` emits.
 ### `toggle [--yes]` / `start` / `stop`
 One-icon control. `toggle` starts when the port is free and stops when it is held; stopping asks
 for consent on a terminal (20 s deadline, silence means "keep running"). A desktop launcher has
-no terminal: in a graphical session it asks in a dialog (the first of zenity, kdialog, yad, or
-xmessage that is installed), and with none installed it exits `3` and says so. `--yes` skips the
+no terminal: both starting and stopping ask first — on Windows in a native Yes/No message box
+(No is the default), on Linux in a dialog provided by the first of zenity, kdialog, yad, or
+xmessage on `PATH`. Without a dialog provider it exits `3` and says so. `--yes` skips the
 question. `stop` only reports success when the port is actually free.
 
 ### `doctor [--fix]`

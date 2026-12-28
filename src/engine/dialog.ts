@@ -5,6 +5,7 @@
  * report a conclusion has no other surface than a toolkit dialog. There is no dependency to
  * bundle: the first of zenity, kdialog, yad, or xmessage on `PATH` is used, and `undefined`
  * from a question means none is installed, which the caller must report rather than guess.
+ * Windows uses the native `MessageBox` through PowerShell instead of a toolkit on `PATH`.
  *
  * @module dsh-upgrade/engine/dialog
  */
@@ -16,13 +17,71 @@ import { join } from 'node:path'
 const DIALOG_TITLE = 'DeepSeek Harness'
 
 /**
+ * PowerShell that shows one native Windows `MessageBox` and reports the answer on stdout.
+ *
+ * The question has Yes/No buttons with No as the default (and closing the window means No);
+ * informational messages have a single OK. The text travels in environment variables so it
+ * cannot be parsed as PowerShell code.
+ */
+const WINDOWS_DIALOG_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  'Add-Type -AssemblyName System.Windows.Forms | Out-Null',
+  "$isQuestion = $env:DSH_UPGRADE_DIALOG_KIND -eq 'question'",
+  '$buttons = if ($isQuestion) { [System.Windows.Forms.MessageBoxButtons]::YesNo } else { [System.Windows.Forms.MessageBoxButtons]::OK }',
+  '$icon = if ($isQuestion) { [System.Windows.Forms.MessageBoxIcon]::Question } else { [System.Windows.Forms.MessageBoxIcon]::Information }',
+  '$default = if ($isQuestion) { [System.Windows.Forms.MessageBoxDefaultButton]::Button2 } else { [System.Windows.Forms.MessageBoxDefaultButton]::Button1 }',
+  '$answer = [System.Windows.Forms.MessageBox]::Show($env:DSH_UPGRADE_DIALOG_MESSAGE, $env:DSH_UPGRADE_DIALOG_TITLE, $buttons, $icon, $default)',
+  'if ($isQuestion) {',
+  "  if ($answer -eq [System.Windows.Forms.DialogResult]::Yes) { [Console]::Out.Write('yes') } else { [Console]::Out.Write('no') }",
+  "} else { [Console]::Out.Write('ok') }",
+].join('\n')
+
+/**
+ * The PowerShell program behind the Windows desktop dialogs.
+ *
+ * Kept as a named export so the script can be syntax-checked without showing a window.
+ * @returns PowerShell source using the `DSH_UPGRADE_DIALOG_*` environment variables.
+ */
+export function windowsDialogScript(): string {
+  return WINDOWS_DIALOG_SCRIPT
+}
+
+/**
  * Whether a graphical session is available to answer a dialog.
- * @returns `true` when `DISPLAY` or `WAYLAND_DISPLAY` names a session.
+ * @returns `true` on Windows (where the native MessageBox is available), or when `DISPLAY` or
+ *   `WAYLAND_DISPLAY` names a session on POSIX.
  */
 export function hasDisplay(): boolean {
+  if (process.platform === 'win32') return true
   const display = process.env['DISPLAY']
   const wayland = process.env['WAYLAND_DISPLAY']
   return (display !== undefined && display !== '') || (wayland !== undefined && wayland !== '')
+}
+
+/**
+ * Show a Windows message box in a child PowerShell and read its answer.
+ * @param kind - `question` for Yes/No (default No), `info` for a single OK.
+ * @param message - sentence shown in the dialog.
+ * @returns `yes`, `no`, or `ok`; `undefined` when no PowerShell could show the dialog.
+ */
+function windowsDialog(kind: 'question' | 'info', message: string): string | undefined {
+  const env = {
+    ...process.env,
+    DSH_UPGRADE_DIALOG_KIND: kind,
+    DSH_UPGRADE_DIALOG_MESSAGE: message,
+    DSH_UPGRADE_DIALOG_TITLE: DIALOG_TITLE,
+  }
+  for (const host of ['pwsh', 'powershell.exe']) {
+    const result = spawnSync(host, ['-NoProfile', '-NonInteractive', '-Sta', '-Command', WINDOWS_DIALOG_SCRIPT], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env,
+    })
+    if (result.error !== undefined || result.status !== 0) continue
+    const answer = result.stdout.trim().toLowerCase()
+    if (answer !== '') return answer
+  }
+  return undefined
 }
 
 /**
@@ -56,6 +115,10 @@ export function findExecutable(name: string): string | undefined {
  * @returns `true` for yes, `false` for no, `undefined` when no dialog tool exists.
  */
 export function guiQuestion(question: string): boolean | undefined {
+  if (process.platform === 'win32') {
+    const answer = windowsDialog('question', question)
+    return answer === undefined ? undefined : answer === 'yes'
+  }
   const dialogs: readonly { readonly file: string, readonly args: readonly string[] }[] = [
     { file: 'zenity', args: ['--question', `--title=${DIALOG_TITLE}`, `--text=${question}`] },
     { file: 'kdialog', args: ['--title', DIALOG_TITLE, '--yesno', question] },
@@ -79,6 +142,7 @@ export function guiQuestion(question: string): boolean | undefined {
  * @returns `true` when a toolkit displayed it, `false` when none is installed.
  */
 export function guiInfo(message: string): boolean {
+  if (process.platform === 'win32') return windowsDialog('info', message) === 'ok'
   const dialogs: readonly { readonly file: string, readonly args: readonly string[] }[] = [
     { file: 'zenity', args: ['--info', `--title=${DIALOG_TITLE}`, `--text=${message}`] },
     { file: 'kdialog', args: ['--title', DIALOG_TITLE, '--msgbox', message] },
